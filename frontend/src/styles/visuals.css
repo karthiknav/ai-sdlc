@@ -1,0 +1,43 @@
+/* Visual objects that are drawn rather than laid out: account tiles and payment cards. */
+.account-tile { display: flex; flex-direction: column; gap: 1.1rem; padding: 1.25rem; color: inherit; text-decoration: none; }
+.account-tile:hover { text-decoration: none; }
+.account-tile .balance { font-size: 1.7rem; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.account-tile .tile-top { display: flex; align-items: center; gap: 0.75rem; }
+.account-tile .tile-name { font-weight: 600; min-width: 0; }
+.account-tile .tile-sub { color: var(--muted); font-size: 0.8rem; font-family: var(--mono); }
+
+.balance-hero { font-size: 2.4rem; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+
+.pay-card {
+  position: relative; overflow: hidden; aspect-ratio: 1.586; border-radius: 18px; padding: 1.25rem 1.4rem;
+  display: flex; flex-direction: column; justify-content: space-between; color: #fff;
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #db2777 120%);
+  box-shadow: 0 10px 30px rgba(79, 70, 229, 0.3);
+}
+.pay-card::after { content: ''; position: absolute; width: 14rem; height: 14rem; right: -5rem; top: -6rem; border-radius: 50%; background: rgba(255, 255, 255, 0.12); }
+.pay-card.theme-1 { background: linear-gradient(135deg, #0f766e 0%, #0891b2 100%); box-shadow: 0 10px 30px rgba(8, 145, 178, 0.28); }
+.pay-card.theme-2 { background: linear-gradient(135deg, #1e293b 0%, #334155 60%, #475569 120%); box-shadow: 0 10px 30px rgba(30, 41, 59, 0.35); }
+.pay-card.dim { filter: grayscale(0.85) brightness(0.9); }
+.pay-card .pc-top { display: flex; justify-content: space-between; align-items: center; font-weight: 700; letter-spacing: 0.04em; }
+.pay-card .pc-number { font-family: var(--mono); font-size: 1.15rem; letter-spacing: 0.12em; }
+.pay-card .pc-bottom { display: flex; justify-content: space-between; align-items: flex-end; font-size: 0.78rem; }
+.pay-card .pc-bottom small { display: block; opacity: 0.7; font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.pay-card .pc-chip { width: 2.2rem; height: 1.6rem; border-radius: 6px; background: linear-gradient(135deg, #fde68a, #f59e0b); opacity: 0.9; }
+.pay-card .pc-badge { position: absolute; z-index: 1; right: 0.9rem; bottom: 0.9rem; }
+
+.goal-ring { position: relative; width: 4.4rem; height: 4.4rem; flex: none; }
+.goal-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.goal-ring .ring-label { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-size: 0.9rem; }
+
+.stepper { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; }
+.stepper .step { flex: 1; display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.stepper .step .n { width: 1.6rem; height: 1.6rem; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); font-size: 0.78rem; }
+.stepper .step.current { color: var(--text); }
+.stepper .step.current .n { background: var(--primary); color: var(--on-primary); }
+.stepper .step.done .n { background: var(--success); color: #fff; }
+
+.receipt { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 1.25rem; background: var(--surface-2); }
+.swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.75rem; }
+.swatch-grid .sw { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; font-size: 0.75rem; }
+.swatch-grid .sw i { display: block; height: 2.6rem; }
+.swatch-grid .sw span { display: block; padding: 0.35rem 0.5rem; font-family: var(--mono); color: var(--text-2); }

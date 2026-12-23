@@ -1,0 +1,15 @@
+# Backend
+backend/target/
+backend/data/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Misc
+*.log
+.idea/
+*.iml
+.DS_Store
+.env
+.env.*

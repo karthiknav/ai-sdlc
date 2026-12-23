@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: bank
+  datasource:
+    # In-memory by default: data resets on restart. Swap the URL for a real database later.
+    url: jdbc:h2:mem:bank;DB_CLOSE_DELAY=-1
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate   # schema is owned by Flyway migrations
+  flyway:
+    locations: classpath:db/migration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+server:
+  port: ${SERVER_PORT:8081}
+
+bank:
+  demo-data:
+    # Fictional sample accounts and history so every screen has something to show.
+    # Set BANK_DEMO_DATA=false for an empty bank.
+    enabled: ${BANK_DEMO_DATA:true}
