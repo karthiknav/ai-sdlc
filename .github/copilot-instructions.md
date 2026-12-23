@@ -11,6 +11,21 @@ This is a small banking app: Spring Boot backend (`backend/`) and React + TypeSc
 
 Use the role agents when they fit: `@spec-author`, `@architect`, `@tdd-coder`, `@security-auditor`. Templates are in `.specify/templates/`.
 
+## Publishing work (IDE flow)
+
+Agents publish their own work as a pull request. A human approves by merging it. **Merged to `main` means approved**; nobody edits a status line by hand.
+
+| Agent | Branch | What it pushes | PR title |
+|---|---|---|---|
+| `@spec-author` | `spec/<NNN>-<name>` | `specs/<NNN>-<name>/spec.md` | `spec: <feature>` |
+| `@architect` | `design/<NNN>-<name>` | `plan.md`, `tasks.md` in the same folder | `design: <feature>` |
+| `@tdd-coder` | `impl/<NNN>-<name>` | `backend/`, `frontend/`, that feature's `tasks.md` | `impl: <feature>` (draft) |
+
+- Repository `karthiknav/ai-sdlc`, base branch `main`. Spec and design agents use the `github` MCP server from `.vscode/mcp.json` (VS Code asks you to sign in the first time). `@tdd-coder` uses `git` for commits and the MCP server to open the PR.
+- Open a PR only when the artifact has no `[NEEDS CLARIFICATION]` left. Always branch from the latest `main`.
+- Never commit or push to `main` or `develop`, never force-push, never merge, approve or close a PR, and never push anything outside the table above.
+- After a PR is merged, a human starts the next agent (`@architect` after the spec, `@tdd-coder` after the design).
+
 ## Stack and commands
 
 | Area | Stack | Check command |

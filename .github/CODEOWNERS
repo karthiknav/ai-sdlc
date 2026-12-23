@@ -1,0 +1,9 @@
+# Agents publish their own branches and pull requests, but these paths always
+# need a human code owner's review (constitution P9).
+# This only blocks merges once the branch ruleset on `main` has
+# "Require review from Code Owners" turned on.
+
+/.github/            @karthiknav
+/.specify/           @karthiknav
+/harness/            @karthiknav
+/.vscode/mcp.json    @karthiknav
