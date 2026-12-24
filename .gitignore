@@ -6,6 +6,9 @@ backend/data/
 frontend/node_modules/
 frontend/dist/
 
+# Copilot OTel telemetry output
+.otel/
+
 # Misc
 *.log
 .idea/
