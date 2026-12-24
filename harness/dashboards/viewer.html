@@ -1,0 +1,1359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copilot Observability Viewer</title>
+<!--
+  Copilot Observability Viewer — single file, zero dependencies, runs from disk.
+
+  Reads the JSON-lines file written by VS Code's Copilot OTel *file* exporter
+  (chat.agentHost.otel.exporterType = "file", or github.copilot.chat.otel.* for the Chat extension)
+  and renders sessions, traces, LLM calls, tokens, latency, tool/MCP calls and a
+  requirements-coverage check. Live-tails the file in Edge/Chrome (File System Access API).
+  Nothing leaves the machine: no network calls, no CDN, no telemetry.
+-->
+<style>
+:root{
+  color-scheme:light;
+  --page:#f4f5f7; --surface:#fff; --surface-2:#f9f9fa; --ink:#191919; --ink-2:#5f6368; --ink-3:#8a8f96;
+  --grid:#e7e7e7; --axis:#c2c2c2; --border:rgba(11,11,11,.10); --hover:rgba(11,11,11,.045); --shadow:0 1px 2px rgba(0,0,0,.05);
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s7:#6a4ce2; --neutral:#a9adb3;
+  --good:#0aac23; --good-ink:#006c10; --warn:#fbb315; --warn-ink:#8a5a00; --bad:#dc3c3d; --bad-ink:#b3262a;
+  --c-agent:var(--s7); --c-llm:var(--s1); --c-tool:var(--s2); --c-perm:var(--s3); --c-hook:var(--s4); --c-host:var(--neutral); --c-other:var(--neutral);
+  --accent:#257de0; --accent-ink:#fff; --code:#f1f2f4;
+}
+@media (prefers-color-scheme:dark){
+  :root:where(:not([data-theme="light"])){
+    color-scheme:dark;
+    --page:#0b0b0b; --surface:#191919; --surface-2:#202020; --ink:#efefef; --ink-2:#9c9c9c; --ink-3:#757575;
+    --grid:#303030; --axis:#474747; --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.06); --shadow:none;
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s7:#9887ef; --neutral:#6d7177;
+    --good:#0aac23; --good-ink:#53c556; --warn-ink:#fbb315; --bad:#dc3c3d; --bad-ink:#f07578; --code:#242424; --accent:#338ced;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --page:#0b0b0b; --surface:#191919; --surface-2:#202020; --ink:#efefef; --ink-2:#9c9c9c; --ink-3:#757575;
+  --grid:#303030; --axis:#474747; --border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.06); --shadow:none;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s7:#9887ef; --neutral:#6d7177;
+  --good:#0aac23; --good-ink:#53c556; --warn-ink:#fbb315; --bad:#dc3c3d; --bad-ink:#f07578; --code:#242424; --accent:#338ced;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--page);color:var(--ink);min-height:100vh}
+button,select,input{font:inherit;color:inherit}
+a{color:var(--accent)}
+.mono,code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,"Cascadia Mono",monospace}
+.num{font-variant-numeric:tabular-nums}
+
+/* ---------- header ---------- */
+.top{position:sticky;top:0;z-index:30;background:var(--surface);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:14px;padding:10px 20px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand svg{flex:none}
+.brand h1{margin:0;font-size:15px;font-weight:650;letter-spacing:-.01em}
+.brand .sub{color:var(--ink-2);font-size:12px}
+.spacer{flex:1}
+.src{display:flex;align-items:center;gap:8px;color:var(--ink-2);font-size:12px;min-width:0}
+.src b{color:var(--ink);font-weight:600;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:99px;padding:2px 9px;font-size:11.5px;font-weight:600;color:var(--ink-2)}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--neutral);display:inline-block}
+.live.on{color:var(--good-ink)} .live.on i{background:var(--good);animation:pulse 1.6s infinite}
+.live.err{color:var(--bad-ink)} .live.err i{background:var(--bad)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(10,172,35,.5)}70%{box-shadow:0 0 0 7px rgba(10,172,35,0)}100%{box-shadow:0 0 0 0 rgba(10,172,35,0)}}
+.btn{border:1px solid var(--border);background:var(--surface);border-radius:7px;padding:5px 11px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.sm{padding:2px 8px;font-size:12px}
+.btn[disabled]{opacity:.5;cursor:default}
+select,input[type=search]{border:1px solid var(--border);background:var(--surface);border-radius:7px;padding:5px 8px;max-width:210px}
+input[type=search]{min-width:170px}
+.menu{position:relative}
+.menu-pop{position:absolute;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 28px rgba(0,0,0,.18);min-width:230px;padding:4px;display:none;z-index:50}
+.menu.open .menu-pop{display:block}
+.menu-pop button{display:block;width:100%;text-align:left;background:none;border:0;padding:7px 10px;border-radius:6px;cursor:pointer}
+.menu-pop button:hover{background:var(--hover)}
+.menu-pop hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+
+/* ---------- filters + tabs ---------- */
+.filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 20px;background:var(--surface-2);border-bottom:1px solid var(--border)}
+.filters label{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2);font-size:12px}
+.filters .chk{cursor:pointer;user-select:none}
+.filters .chk input{accent-color:var(--accent)}
+.tabs{display:flex;gap:2px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);overflow-x:auto}
+.tab{border:0;background:none;padding:11px 14px;cursor:pointer;color:var(--ink-2);font-weight:550;border-bottom:2px solid transparent;white-space:nowrap}
+.tab:hover{color:var(--ink)}
+.tab.on{color:var(--ink);border-bottom-color:var(--accent)}
+.tab .badge{margin-left:6px;font-size:11px;background:var(--hover);padding:1px 6px;border-radius:99px;color:var(--ink-2)}
+main{padding:18px 20px 60px;max-width:1700px;margin:0 auto}
+
+/* ---------- cards / grid ---------- */
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:1100px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.c3{grid-column:span 6}}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);padding:14px 16px;min-width:0}
+.card h3{margin:0;font-size:13px;font-weight:650}
+.card .hint{color:var(--ink-2);font-size:12px;margin:2px 0 10px}
+.card .head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.section-title{margin:22px 0 10px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2);font-weight:650}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow);min-width:0}
+.kpi .l{color:var(--ink-2);font-size:11.5px;font-weight:550;display:flex;align-items:center;gap:6px}
+.kpi .v{font-size:26px;font-weight:650;letter-spacing:-.02em;margin-top:2px;line-height:1.15}
+.kpi .s{color:var(--ink-2);font-size:11.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi.bad .v{color:var(--bad-ink)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin:0 0 6px;color:var(--ink-2);font-size:12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:10px;height:10px;border-radius:3px;display:inline-block}
+.sw.s1,.fill-s1{background:var(--s1);fill:var(--s1)} .sw.s2{background:var(--s2)} .sw.s3{background:var(--s3)} .sw.s4{background:var(--s4)} .sw.s7{background:var(--s7)} .sw.n{background:var(--neutral)} .sw.bad{background:var(--bad)}
+.empty{color:var(--ink-2);padding:22px 4px;text-align:center}
+
+/* ---------- charts ---------- */
+.chart{width:100%;min-height:40px;position:relative}
+.chart svg{display:block;overflow:visible}
+svg .grid{stroke:var(--grid);stroke-width:1}
+svg .axis{stroke:var(--axis);stroke-width:1}
+svg .tick{fill:var(--ink-2);font-size:11px;font-variant-numeric:tabular-nums}
+svg .lane-label{fill:var(--ink-2);font-size:11.5px;font-weight:600}
+svg .s1{fill:var(--s1)} svg .s2{fill:var(--s2)} svg .s3{fill:var(--s3)} svg .s4{fill:var(--s4)}
+svg .seg{stroke:var(--surface);stroke-width:1.5}
+svg .hit{fill:transparent;cursor:pointer}
+svg .hit:hover{fill:var(--hover)}
+svg .ln{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+svg .area{fill:var(--s1);opacity:.12}
+svg .t-agent{fill:var(--c-agent)} svg .t-llm{fill:var(--c-llm)} svg .t-tool{fill:var(--c-tool)} svg .t-perm{fill:var(--c-perm)} svg .t-hook{fill:var(--c-hook)}
+svg .bar-t{cursor:pointer;stroke:var(--surface);stroke-width:1} svg .bar-t:hover{opacity:.8}
+.hbar{display:grid;grid-template-columns:minmax(90px,170px) 1fr 74px;gap:10px;align-items:center;margin:5px 0}
+.hbar .hl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hbar .hb{display:flex;height:14px;gap:2px;background:transparent}
+.hbar .hb i{display:block;height:100%;border-radius:3px;min-width:3px}
+.hbar .hv{text-align:right;color:var(--ink-2)}
+i.b-s1{background:var(--s1)} i.b-s2{background:var(--s2)} i.b-s3{background:var(--s3)} i.b-n{background:var(--neutral)} i.b-bad{background:var(--bad)}
+
+/* ---------- chips / pills ---------- */
+.chip{display:inline-block;border-radius:5px;padding:0 6px;font-size:11px;font-weight:600;line-height:18px;background:var(--hover);color:var(--ink-2);white-space:nowrap}
+.chip.mcp{background:color-mix(in srgb,var(--s7) 18%,transparent);color:var(--s7)}
+.chip.t-agent{background:color-mix(in srgb,var(--c-agent) 18%,transparent);color:var(--c-agent)}
+.chip.t-llm{background:color-mix(in srgb,var(--c-llm) 18%,transparent);color:var(--c-llm)}
+.chip.t-tool{background:color-mix(in srgb,var(--c-tool) 18%,transparent);color:var(--c-tool)}
+.chip.t-perm{background:color-mix(in srgb,var(--c-perm) 22%,transparent);color:var(--ink)}
+.chip.t-hook{background:color-mix(in srgb,var(--c-hook) 22%,transparent);color:var(--ink)}
+.status{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:12px;border-radius:99px;padding:2px 9px;white-space:nowrap}
+.status b{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;font-size:10px;color:#fff;line-height:1}
+.status.ok{background:color-mix(in srgb,var(--good) 16%,transparent);color:var(--good-ink)} .status.ok b{background:var(--good)}
+.status.warn{background:color-mix(in srgb,var(--warn) 22%,transparent);color:var(--warn-ink)} .status.warn b{background:var(--warn);color:#111}
+.status.bad{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad-ink)} .status.bad b{background:var(--bad)}
+.status.na{background:var(--hover);color:var(--ink-2)} .status.na b{background:var(--neutral)}
+.status.info{background:color-mix(in srgb,var(--s1) 14%,transparent);color:var(--s1)} .status.info b{background:var(--s1)}
+
+/* ---------- tables ---------- */
+.tbl-wrap{overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+table.tbl{border-collapse:collapse;width:100%}
+.tbl th{position:sticky;top:0;background:var(--surface-2);text-align:left;font-weight:600;font-size:12px;color:var(--ink-2);padding:8px 10px;border-bottom:1px solid var(--border);white-space:nowrap;cursor:pointer;user-select:none}
+.tbl th:hover{color:var(--ink)}
+.tbl th.r,.tbl td.r{text-align:right}
+.tbl td{padding:7px 10px;border-bottom:1px solid var(--grid);white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis}
+.tbl tr:last-child td{border-bottom:0}
+.tbl tbody tr[data-act]{cursor:pointer}
+.tbl tbody tr:hover{background:var(--hover)}
+.tbl tbody tr.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.more{color:var(--ink-2);font-size:12px;padding:8px 2px}
+
+/* ---------- trace explorer ---------- */
+.split{display:grid;grid-template-columns:340px minmax(0,1fr);gap:14px;align-items:start}
+@media(max-width:1000px){.split{grid-template-columns:1fr}}
+.tlist{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 230px);overflow:auto;padding:2px}
+.tcard{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface);cursor:pointer}
+.tcard:hover{background:var(--hover)}
+.tcard.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tcard .r1{display:flex;justify-content:space-between;gap:8px;font-weight:600}
+.tcard .r2{color:var(--ink-2);font-size:12px;margin-top:3px;display:flex;gap:10px;flex-wrap:wrap}
+.wf{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}
+.wf-head,.wf-row{display:grid;grid-template-columns:minmax(220px,34%) minmax(0,1fr) 72px;align-items:center}
+.wf-head{background:var(--surface-2);border-bottom:1px solid var(--border);font-size:11.5px;color:var(--ink-2);font-weight:600;position:sticky;top:0;z-index:2}
+.wf-head>div{padding:6px 10px}
+.wf-ticks{position:relative;height:26px;padding:0!important}
+.wf-ticks span{position:absolute;top:6px;transform:translateX(-50%);white-space:nowrap}
+.wf-ticks span:first-child{transform:none} .wf-ticks span:last-child{transform:translateX(-100%)}
+.wf-row{border-bottom:1px solid var(--grid);min-height:28px;cursor:pointer}
+.wf-row:hover{background:var(--hover)}
+.wf-row.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.wf-name{padding:3px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.wf-name .caret{width:14px;flex:none;text-align:center;color:var(--ink-2);cursor:pointer;font-size:11px;user-select:none}
+.wf-name .dot{width:9px;height:9px;border-radius:3px;flex:none}
+.wf-name .meta{color:var(--ink-3);font-size:11.5px;overflow:hidden;text-overflow:ellipsis}
+.wf-lane{position:relative;height:28px;background-image:linear-gradient(to right,var(--grid) 1px,transparent 1px);background-size:25% 100%;margin-right:8px}
+.wf-bar{position:absolute;top:7px;height:14px;border-radius:3px;min-width:2px}
+.wf-ev{position:absolute;top:3px;width:2px;height:22px;background:var(--ink-2);opacity:.55;border-radius:1px}
+.wf-dur{text-align:right;padding-right:10px;color:var(--ink-2);font-variant-numeric:tabular-nums;font-size:12px}
+.dot.t-agent,.wf-bar.t-agent{background:var(--c-agent)} .dot.t-llm,.wf-bar.t-llm{background:var(--c-llm)} .dot.t-tool,.wf-bar.t-tool{background:var(--c-tool)}
+.dot.t-perm,.wf-bar.t-perm{background:var(--c-perm)} .dot.t-hook,.wf-bar.t-hook{background:var(--c-hook)} .dot.t-host,.wf-bar.t-host,.dot.t-other,.wf-bar.t-other{background:var(--neutral)}
+.wf-bar.err{outline:2px solid var(--bad);outline-offset:1px}
+
+/* ---------- drawer ---------- */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(520px,100vw);background:var(--surface);border-left:1px solid var(--border);box-shadow:-10px 0 40px rgba(0,0,0,.18);transform:translateX(105%);transition:transform .18s ease;z-index:60;display:flex;flex-direction:column}
+.drawer.open{transform:none}
+.drawer header{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.drawer header h2{margin:0;font-size:14px;word-break:break-word}
+.drawer .body{padding:12px 16px 40px;overflow:auto;flex:1}
+.kv{display:grid;grid-template-columns:minmax(120px,38%) 1fr;gap:4px 12px;font-size:12px}
+.kv dt{color:var(--ink-2);word-break:break-all} .kv dd{margin:0;word-break:break-all}
+.kv.dim dt,.kv.dim dd{color:var(--ink-3)}
+details.fold{margin:12px 0;border:1px solid var(--border);border-radius:8px;padding:6px 10px}
+details.fold summary{cursor:pointer;font-weight:600;color:var(--ink-2)}
+pre.raw{background:var(--code);border-radius:8px;padding:10px;overflow:auto;max-height:340px;font-size:11.5px;margin:8px 0 0}
+
+/* ---------- tooltip / toast ---------- */
+#tip{position:fixed;z-index:100;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 26px rgba(0,0,0,.22);padding:8px 10px;font-size:12px;max-width:340px;display:none;line-height:1.5}
+#tip b{font-weight:650} #tip .m{color:var(--ink-2)}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:8px 14px;border-radius:8px;z-index:120;display:none}
+
+/* ---------- empty / onboarding ---------- */
+.drop{border:2px dashed var(--axis);border-radius:16px;padding:40px 24px;text-align:center;background:var(--surface);max-width:860px;margin:30px auto}
+.drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}
+.drop h2{margin:0 0 6px;font-size:20px}
+.drop p{color:var(--ink-2);margin:6px auto;max-width:560px}
+.snip{position:relative;text-align:left;margin:18px auto 0;max-width:640px}
+.snip pre{background:var(--code);border-radius:10px;padding:14px;margin:0;overflow:auto;font-size:12px}
+.snip .btn{position:absolute;top:8px;right:8px}
+.insights{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+.insights li{display:flex;gap:10px;align-items:flex-start}
+.insights .ic{flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:12px;background:var(--hover)}
+.cov{display:grid;grid-template-columns:minmax(220px,30%) auto minmax(0,1fr);gap:0;align-items:stretch}
+.cov>div{padding:10px 12px;border-bottom:1px solid var(--grid)}
+.cov .h{font-size:11.5px;color:var(--ink-2);font-weight:600;background:var(--surface-2)}
+.cov .req{color:var(--ink-2);font-size:11.5px}
+.cov .ev{color:var(--ink-2)}
+@media(max-width:900px){.cov{grid-template-columns:1fr}}
+
+/* ---------- richer UI ---------- */
+.muted{color:var(--ink-2)}
+.right{margin-left:auto}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.enter .hero,.enter .kpi,.enter .card,.enter .scard,.enter .tcard{animation:rise .4s ease both}
+.enter .kpi:nth-child(2),.enter .card:nth-child(2){animation-delay:.04s}
+.enter .kpi:nth-child(3),.enter .card:nth-child(3){animation-delay:.08s}
+.enter .kpi:nth-child(4),.enter .card:nth-child(4){animation-delay:.12s}
+.enter .kpi:nth-child(n+5),.enter .card:nth-child(n+5){animation-delay:.16s}
+@media(prefers-reduced-motion:reduce){.enter *{animation:none!important}}
+.card{transition:box-shadow .18s ease,border-color .18s ease}
+.card:hover{box-shadow:0 6px 22px rgba(0,0,0,.08)}
+.top{background:linear-gradient(90deg,color-mix(in srgb,var(--s7) 7%,var(--surface)),var(--surface) 38%)}
+.brand svg rect{fill:url(#brandGrad)}
+.tab .ti{display:inline-block;width:18px;margin-right:5px;opacity:.75;font-size:13px}
+.tab.on .ti{opacity:1;color:var(--accent)}
+.btn kbd{font:inherit;font-size:10.5px;border:1px solid var(--border);border-radius:4px;padding:0 4px;color:var(--ink-2);background:var(--surface-2)}
+
+/* hero */
+.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:22px;align-items:center;margin-bottom:14px;padding:20px 24px;border-radius:16px;border:1px solid var(--border);
+  background:radial-gradient(900px 220px at 0% 0%,color-mix(in srgb,var(--s7) 16%,transparent),transparent 70%),radial-gradient(700px 240px at 100% 100%,color-mix(in srgb,var(--s1) 16%,transparent),transparent 70%),var(--surface);box-shadow:var(--shadow)}
+@media(max-width:800px){.hero{grid-template-columns:1fr}}
+.eyebrow{color:var(--ink-2);font-size:12px;font-weight:600;letter-spacing:.02em;display:flex;align-items:center;gap:8px}
+.hero h2{margin:4px 0 8px;font-size:26px;letter-spacing:-.02em;font-weight:680}
+.hero h2 .muted{font-weight:450;font-size:18px}
+.hero-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.hero-chips .chip{background:color-mix(in srgb,var(--ink) 8%,transparent);color:var(--ink);line-height:22px;padding:0 9px;font-weight:550}
+.btnchip{border:0;cursor:pointer;font:inherit;font-size:11px;font-weight:600}
+.btnchip:hover{background:color-mix(in srgb,var(--accent) 22%,transparent)!important}
+.hero-stats{display:flex;gap:26px;flex-wrap:wrap}
+.hero-stats div{display:flex;flex-direction:column}
+.hero-stats b{font-size:22px;letter-spacing:-.02em;line-height:1.2}
+.hero-stats span{color:var(--ink-2);font-size:11.5px}
+.hero-side{display:flex;align-items:center;gap:14px;text-decoration:none;color:var(--ink);padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--surface) 70%,transparent);border:1px solid var(--border)}
+.hero-side:hover{border-color:var(--accent)}
+.hero-side b{display:block;font-size:13px;line-height:1.3}
+.hero-side span{color:var(--accent);font-size:12px;font-weight:600}
+.dotlive{width:9px;height:9px;border-radius:50%;background:var(--good);display:inline-block;animation:pulse 1.6s infinite}
+
+/* kpi extras */
+.kpi{position:relative;overflow:hidden;padding-bottom:12px}
+.kpi::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--k,var(--s1))}
+.kpi .l{gap:7px}
+.kpi .ki{width:22px;height:22px;border-radius:7px;display:inline-grid;place-items:center;font-size:12px;font-style:normal;background:color-mix(in srgb,var(--k,var(--s1)) 16%,transparent);color:var(--ink)}
+.kpi .sp{position:absolute;right:12px;top:40px}
+.kpi .s{max-width:100%}
+.spark rect{fill:var(--k,var(--s1))}
+.kpi:hover{border-color:color-mix(in srgb,var(--k,var(--s1)) 50%,var(--border))}
+
+/* donut */
+.donut-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+svg .dn{fill:none!important;stroke-width:16;transition:opacity .15s}
+svg .dn:hover{opacity:.8}
+svg .dn.s1{stroke:var(--s1)} svg .dn.s2{stroke:var(--s2)} svg .dn.s3{stroke:var(--s3)} svg .dn.s4{stroke:var(--s4)} svg .dn.n{stroke:var(--neutral)} svg .dn.good{stroke:var(--good)}
+svg .dn-bg{fill:none;stroke:var(--grid);stroke-width:16}
+svg .dn-t{fill:var(--ink);font-size:21px;font-weight:650;letter-spacing:-.02em}
+svg .dn-s{fill:var(--ink-2);font-size:11px}
+.dl{flex:1;min-width:130px;display:flex;flex-direction:column;gap:7px}
+.dl>div{display:grid;grid-template-columns:12px minmax(0,1fr) auto 38px;gap:8px;align-items:center}
+.dl-l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl small{color:var(--ink-2);text-align:right}
+
+/* session cards */
+.scards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px;margin-bottom:16px}
+.scard{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;cursor:pointer;box-shadow:var(--shadow);transition:transform .15s,border-color .15s}
+.scard:hover{transform:translateY(-2px);border-color:var(--accent)}
+.scard.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.scard .r1{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px}
+.scard .r2{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px}
+.sstats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.sstats div{display:flex;flex-direction:column}
+.sstats b{font-size:19px;letter-spacing:-.02em}
+.sstats span{color:var(--ink-2);font-size:11.5px}
+.sp-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:12px}
+
+/* run strip */
+.strip{display:flex;height:18px;gap:2px}
+.strip i{display:block;height:100%;border-radius:4px;min-width:3px}
+
+/* activity feed */
+.feed-ctl{display:flex;gap:18px;align-items:center;margin:0 0 14px;color:var(--ink-2);font-size:12px}
+.feed-ctl .chk{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.feed{max-width:980px;padding-bottom:6px}
+.fi{display:grid;grid-template-columns:84px 30px minmax(0,1fr);gap:0 10px;align-items:stretch}
+.fi-time{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums;padding-top:11px;font-size:12px;font-weight:600}
+.fi-time small{display:block;color:var(--ink-3);font-weight:450}
+.fi-rail{position:relative;display:flex;justify-content:center}
+.fi-rail::before{content:"";position:absolute;top:0;bottom:0;width:2px;background:var(--grid)}
+.fi-dot{position:relative;margin-top:7px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-style:normal;color:#fff;border:3px solid var(--surface);flex:none}
+.fi-dot.t-llm{background:var(--c-llm)} .fi-dot.t-tool{background:var(--c-tool)} .fi-dot.t-agent{background:var(--c-agent)}
+.fi-dot.t-user{background:var(--s4);color:#111} .fi-dot.t-mcp{background:var(--s7)} .fi-dot.t-host{background:var(--neutral)}
+.fi-card{background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:9px 13px;margin:3px 0 10px;cursor:pointer;min-width:0}
+.fi-card:hover{border-color:var(--accent);background:var(--surface)}
+.fi-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fi-meta{display:flex;gap:6px 14px;flex-wrap:wrap;margin-top:6px;color:var(--ink-2);font-size:12px;align-items:center}
+.fi-gap{margin:-2px 0 8px 124px;color:var(--ink-3);font-size:11.5px;font-style:italic}
+.tokbar{display:flex;height:9px;gap:2px;margin:8px 0 2px;border-radius:5px;overflow:hidden}
+.tokbar i{display:block;height:100%;min-width:2px;border-radius:3px}
+
+/* brush */
+svg.brushable{cursor:crosshair;user-select:none}
+svg .brush{fill:var(--accent);fill-opacity:.16;stroke:var(--accent);stroke-width:1;pointer-events:none}
+
+/* palette */
+.pal{position:fixed;inset:0;background:rgba(0,0,0,.38);backdrop-filter:blur(2px);display:none;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:140}
+.pal.open{display:flex}
+.pal-box{width:min(640px,92vw);background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.35);overflow:hidden}
+#palIn{width:100%;max-width:none;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:15px 18px;font-size:15px;background:transparent;outline:0}
+#palList{max-height:52vh;overflow:auto;padding:6px}
+.pal-item{display:flex;gap:12px;padding:9px 12px;cursor:pointer;align-items:center;border-radius:8px}
+.pal-item small{margin-left:auto;color:var(--ink-3);white-space:nowrap}
+.pal-item.on{background:color-mix(in srgb,var(--accent) 15%,transparent)}
+.pal-foot{border-top:1px solid var(--border);padding:7px 14px;color:var(--ink-3);font-size:11.5px;display:flex;gap:14px}
+
+/* presentation mode */
+body.present .filters{display:none}
+body.present main{zoom:1.14}
+body.present .tabs .tab{padding:14px 18px;font-size:14px}
+body.present .top{padding:12px 28px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><defs><linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6a4ce2"/><stop offset="1" stop-color="#257de0"/></linearGradient></defs><rect width="26" height="26" rx="7" fill="url(#brandGrad)"/><path d="M5 17l4-5 4 3 4-7 4 5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div><h1>Copilot Observability</h1><div class="sub">VS Code agent telemetry &middot; local &middot; no network</div></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="src"><span id="srcName"><b>No file open</b></span><span class="live" id="live"><i></i><span id="liveTxt">idle</span></span></div>
+  <button class="btn primary" id="btnOpen">Open telemetry file</button>
+  <button class="btn" id="btnReconnect" style="display:none"></button>
+  <label class="src" title="How often the open file is checked for new records">Refresh
+    <select id="pollSel"><option value="1000">1 s</option><option value="2000" selected>2 s</option><option value="5000">5 s</option><option value="0">Paused</option></select>
+  </label>
+  <div class="menu" id="expMenu">
+    <button class="btn" id="btnExp">Export &#9662;</button>
+    <div class="menu-pop">
+      <button data-exp="scorecard">Copy scorecard snippet (Markdown)</button>
+      <button data-exp="summary">Download summary (JSON)</button>
+      <button data-exp="llm">Download LLM calls (CSV)</button>
+      <button data-exp="tools">Download tool calls (CSV)</button>
+      <hr>
+      <button data-exp="clear">Clear loaded data</button>
+    </div>
+  </div>
+  <button class="btn" id="btnPal" title="Command palette (Ctrl+K or /)">Search <kbd>Ctrl K</kbd></button>
+  <button class="btn" id="btnPresent" title="Presentation mode: hides filters, larger layout">Present</button>
+  <button class="btn" id="btnTheme" title="Theme: dark / light / auto">Dark</button>
+</header>
+
+<section class="filters" id="filters">
+  <label>Time <select id="fRange">
+    <option value="all">All data</option><option value="15">Last 15 min</option><option value="60">Last hour</option><option value="360">Last 6 hours</option><option value="1440">Last 24 hours</option>
+  </select></label>
+  <label>Session <select id="fConv"><option value="">All sessions</option></select></label>
+  <label>Agent <select id="fAgent"><option value="">All agents</option></select></label>
+  <label>Model <select id="fModel"><option value="">All models</option></select></label>
+  <input type="search" id="fQ" placeholder="Search names, tools, ids&hellip;">
+  <label class="chk"><input type="checkbox" id="fTiming"> Include host / startup spans</label>
+  <label class="chk" title="Jump to the newest trace as data arrives"><input type="checkbox" id="fFollow" checked> Follow latest</label>
+  <button class="btn sm" id="fReset">Reset filters</button>
+  <span id="winChip"></span>
+  <span class="spacer"></span>
+  <span class="src" id="counts"></span>
+</section>
+
+<nav class="tabs" id="tabs"></nav>
+<main id="view"></main>
+
+<aside class="drawer" id="drawer" aria-label="Span details"></aside>
+<div id="tip" role="tooltip"></div>
+<div id="toast"></div>
+<div class="pal" id="pal" role="dialog" aria-label="Command palette"><div class="pal-box"><input id="palIn" type="text" placeholder="Jump to a tab, session, trace or tool… or run an action" autocomplete="off"><div id="palList"></div><div class="pal-foot"><span>↑↓ navigate</span><span>Enter select</span><span>Esc close</span><span>1–9 switch tabs</span></div></div></div>
+<input type="file" id="fileInput" accept=".jsonl,.json,.ndjson,.txt" hidden>
+
+<script>
+'use strict';
+/* =====================================================================
+   helpers
+   ===================================================================== */
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const fmtInt=n=>n==null||isNaN(n)?'–':Math.round(n).toLocaleString();
+const fmtN=n=>{if(n==null||isNaN(n))return '–';const a=Math.abs(n);if(a>=1e9)return (n/1e9).toFixed(2)+'B';if(a>=1e6)return (n/1e6).toFixed(2)+'M';if(a>=1e4)return (n/1e3).toFixed(1)+'k';return Math.round(n).toLocaleString();};
+const fmtMs=ms=>{if(ms==null||isNaN(ms))return '–';if(ms<1)return ms.toFixed(2)+' ms';if(ms<1000)return Math.round(ms)+' ms';if(ms<60000)return (ms/1000).toFixed(ms<10000?2:1)+' s';const m=Math.floor(ms/60000);return m+'m '+Math.round((ms%60000)/1000)+'s';};
+const fmtClock=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());};
+const fmtDT=t=>t?new Date(t).toLocaleDateString(undefined,{month:'short',day:'numeric'})+' '+fmtClock(t):'–';
+const fmtAIU=n=>n==null||isNaN(n)?'–':(n>=100?n.toFixed(0):n>=10?n.toFixed(1):n.toFixed(2));
+const pct=(a,b,d=0)=>b?(100*a/b).toFixed(d)+'%':'–';
+const short=(s,n=8)=>s?String(s).slice(0,n):'–';
+const quant=(arr,q)=>{if(!arr.length)return null;const s=[...arr].sort((a,b)=>a-b),i=(s.length-1)*q,lo=Math.floor(i),hi=Math.ceil(i);return s[lo]+(s[hi]-s[lo])*(i-lo);};
+const avg=a=>a.length?sum(a)/a.length:null;
+const num=v=>{const n=+v;return isNaN(n)?0:n;};
+const tm=t=>Array.isArray(t)?t[0]*1000+t[1]/1e6:(typeof t==='number'?t:NaN);
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch{return d}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+function toast(msg){const t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(toast._t);toast._t=setTimeout(()=>t.style.display='none',2200);}
+function niceStep(x){if(x<=0)return 1;const p=Math.pow(10,Math.floor(Math.log10(x))),f=x/p;return (f<=1?1:f<=2?2:f<=5?5:10)*p;}
+function axisTicks(max,n=4){if(!(max>0))max=1;const step=niceStep(max/n),t=[0];while(t[t.length-1]<max)t.push(+(t[t.length-1]+step).toPrecision(12));return {ticks:t,max:t[t.length-1]};}
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
+function csv(rows,cols){const q=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};return [cols.map(c=>q(c.label)).join(',')].concat(rows.map(r=>cols.map(c=>q(c.v(r))).join(','))).join('\n');}
+
+/* =====================================================================
+   state
+   ===================================================================== */
+const S={
+  spans:new Map(), metrics:new Map(), rows:0, bad:0, otherRows:0, offset:0, srcName:'', handle:null, mode:'none', // none | handle | file | url
+  timer:null, lastRead:0, lastData:0, err:'', url:null,
+  f:{range:'all',conv:'',agent:'',model:'',q:'',timing:false,follow:true,from:null,to:null},
+  tab:'overview', sort:{}, selTrace:null, selSpan:null, collapsed:new Set(), exTypes:new Set(['agent','llm','tool','perm','hook','other']),
+  dirty:true,enter:true,feedHooks:false,feedDesc:false,
+};
+const D={}; // derived
+
+/* =====================================================================
+   span classification + ingest
+   ===================================================================== */
+const TYPES={agent:'Agent run',llm:'LLM call',tool:'Tool call',perm:'Permission',hook:'Hook',host:'Host timing',other:'Other'};
+function classify(n){
+  if(n.startsWith('invoke_agent'))return 'agent';
+  if(n.startsWith('chat ')||n==='chat')return 'llm';
+  if(n.startsWith('execute_tool'))return 'tool';
+  if(n.startsWith('execute_hook'))return 'hook';
+  if(n==='permission')return 'perm';
+  if(/^(session\.|vscode\.)/.test(n))return 'host';
+  return 'other';
+}
+function ingestSpan(r){
+  const a=r.attributes||{}, start=tm(r.startTime), end=tm(r.endTime);
+  if(!isFinite(start))return;
+  const res=(r.resource&&r.resource.attributes)||{};
+  const s={id:r.spanId,trace:r.traceId,parent:r.parentSpanId||'',name:String(r.name||'?'),start,end:isFinite(end)?end:start,attrs:a,
+    status:(r.status&&r.status.code)||0,statusMsg:(r.status&&r.status.message)||'',events:(r.events||[]).map(e=>({name:e.name,t:tm(e.time),a:e.attributes||{}})),
+    svc:res['service.name']||a['service.name']||'', inst:res['service.instance.id']||'', ver:res['service.version']||'', scope:(r.instrumentationScope&&r.instrumentationScope.name)||''};
+  s.dur=Math.max(0,s.end-s.start); s.cls=classify(s.name);
+  s.err=s.status===2||!!a['error.type']||a['github.copilot.permission.result']==='denied';
+  S.spans.set(s.id,s);
+}
+function ingestMetric(r){
+  const res=(r.resource&&r.resource.attributes)||{}, inst=res['service.instance.id']||'';
+  for(const dp of r.dataPoints||[]){
+    const k=inst+'|'+r.name+'|'+JSON.stringify(dp.attributes||{}), end=tm(dp.endTime), prev=S.metrics.get(k);
+    if(prev&&prev.end>end)continue;
+    S.metrics.set(k,{name:r.name,desc:r.description||'',unit:r.unit||'',attrs:dp.attributes||{},value:dp.value,end,start:tm(dp.startTime),inst});
+  }
+}
+function ingestLine(line){
+  line=line.trim();if(!line)return;
+  let r;try{r=JSON.parse(line)}catch{S.bad++;return}
+  S.rows++;
+  if(r.dataPoints||r.type==='metric'){ingestMetric(r);return}
+  if(r.traceId&&r.spanId){ingestSpan(r);return}
+  S.otherRows++;
+}
+function ingestText(text){text.split('\n').forEach(ingestLine);S.lastData=Date.now();S.dirty=true;scheduleRender();}
+function resetData(){S.spans.clear();S.metrics.clear();S.rows=S.bad=S.otherRows=0;S.offset=0;S.dirty=true;}
+window.__ingestText=t=>{S.mode=S.mode==='none'?'file':S.mode;S.srcName=S.srcName||'(injected)';ingestText(t);}; // used by tests
+
+/* =====================================================================
+   deriving model from spans (filters applied here)
+   ===================================================================== */
+const MCP_NAME=/mcp/i;
+function isMcp(s){const a=s.attrs;if(Object.keys(a).some(k=>MCP_NAME.test(k)))return true;const t=a['gen_ai.tool.name']||s.name;if(MCP_NAME.test(t)||/__/.test(t))return true;const ty=a['gen_ai.tool.type'];return !!ty&&ty!=='function';}
+function agentLabel(a){const d=a['gen_ai.agent.description'];if(d){const i=d.indexOf(':');return (i>0&&i<40?d.slice(0,i):d.slice(0,32)).trim();}const n=a['gen_ai.agent.name']||'';return n.replace(/^vscode-agent-/,'agent-').slice(0,18)||'agent';}
+function derive(){
+  const all=[...S.spans.values()], F=S.f;
+  const tConv=new Map(), tAgentSpan=new Map();
+  for(const s of all){const c=s.attrs['gen_ai.conversation.id']||s.attrs['vscode.agent_host.agentSessionId'];if(c&&!tConv.has(s.trace))tConv.set(s.trace,c);}
+  // top-level agent span per trace = agent span whose parent is not another agent span of that trace
+  const agentsByTrace=new Map();
+  for(const s of all)if(s.cls==='agent'){(agentsByTrace.get(s.trace)||agentsByTrace.set(s.trace,[]).get(s.trace)).push(s);}
+  for(const [t,arr]of agentsByTrace){const ids=new Set(arr.map(x=>x.id));const top=arr.filter(x=>!ids.has(x.parent)).sort((a,b)=>a.start-b.start);tAgentSpan.set(t,top[0]||arr[0]);}
+  const convOf=s=>s.attrs['gen_ai.conversation.id']||s.attrs['vscode.agent_host.agentSessionId']||tConv.get(s.trace)||'';
+  const agentOf=s=>{const r=tAgentSpan.get(s.trace);return r?agentLabel(r.attrs):(s.attrs['gen_ai.agent.name']?agentLabel(s.attrs):'');};
+  D.convOf=convOf;D.agentOf=agentOf;D.tAgentSpan=tAgentSpan;
+  const anchor=all.reduce((m,s)=>Math.max(m,s.end),0);
+  D.anchor=anchor;
+  const cutoff=F.range==='all'?0:anchor-(+F.range)*60000;
+  const q=F.q.trim().toLowerCase();
+  // option lists from everything
+  D.optConv=[...new Set(all.map(convOf).filter(Boolean))];
+  D.optAgent=[...new Set(all.filter(s=>s.cls!=='host').map(agentOf).filter(Boolean))];
+  D.optModel=[...new Set(all.filter(s=>s.cls==='llm').map(s=>s.attrs['gen_ai.response.model']||s.attrs['gen_ai.request.model']).filter(Boolean))];
+  const pass=s=>{
+    if(s.end<cutoff)return false;
+    if(F.from&&(s.end<F.from||s.start>F.to))return false;
+    if(F.conv&&convOf(s)!==F.conv)return false;
+    if(F.agent&&s.cls!=='host'&&agentOf(s)!==F.agent)return false;
+    if(F.model&&s.cls==='llm'&&(s.attrs['gen_ai.response.model']||s.attrs['gen_ai.request.model'])!==F.model)return false;
+    if(!F.timing&&s.cls==='host')return false;
+    return true;
+  };
+  const spans=all.filter(pass).sort((a,b)=>a.start-b.start);
+  D.spans=spans; D.all=all;
+  D.llm=spans.filter(s=>s.cls==='llm').map(s=>{const a=s.attrs,o={s,id:s.id,t:s.start,end:s.end,dur:s.dur,conv:convOf(s),trace:s.trace,agent:agentOf(s),
+    model:a['gen_ai.response.model']||a['gen_ai.request.model']||'unknown',in:num(a['gen_ai.usage.input_tokens']),out:num(a['gen_ai.usage.output_tokens']),
+    cr:num(a['gen_ai.usage.cache_read.input_tokens']),cw:num(a['gen_ai.usage.cache_write.input_tokens']),rs:num(a['gen_ai.usage.reasoning.output_tokens']),
+    ttft:a['gen_ai.response.time_to_first_chunk']!=null?num(a['gen_ai.response.time_to_first_chunk'])*1000:null,
+    srv:a['github.copilot.server_duration']!=null?num(a['github.copilot.server_duration']):null,
+    aiu:num(a['github.copilot.nano_aiu'])/1e9,cost:num(a['github.copilot.cost']),
+    finish:[].concat(a['gen_ai.response.finish_reasons']||[]).join(','),initiator:a['github.copilot.initiator']||'',turn:a['github.copilot.turn_id']??'',err:s.err};
+    o.fresh=Math.max(0,o.in-o.cr);return o;});
+  D.tools=spans.filter(s=>s.cls==='tool').map(s=>{const a=s.attrs,name=a['gen_ai.tool.name']||s.name.replace(/^execute_tool\s*/,'');return {s,id:s.id,t:s.start,dur:s.dur,name,type:a['gen_ai.tool.type']||'',mcp:isMcp(s),err:s.err,conv:convOf(s),trace:s.trace,agent:agentOf(s)};});
+  D.perms=spans.filter(s=>s.cls==='perm').map(s=>({s,id:s.id,t:s.start,dur:s.dur,kind:s.attrs['github.copilot.permission.kind']||'?',result:s.attrs['github.copilot.permission.result']||'?',conv:convOf(s)}));
+  D.hooks=[];D.mcpEvents=[];
+  for(const s of spans){for(const e of s.events){
+    if(e.name==='github.copilot.hook.end')D.hooks.push({type:e.a['github.copilot.hook.type']||'?',dur:num(e.a['github.copilot.hook.duration'])*1000,t:e.t,span:s});
+    else if(e.name==='github.copilot.mcp.server.lifecycle')D.mcpEvents.push({state:e.a['github.copilot.mcp.server.state'],hash:e.a['github.copilot.mcp.server.name_hash'],source:e.a['github.copilot.mcp.server.source'],t:e.t,span:s});
+  }}
+  for(const s of spans)if(s.cls==='hook')D.hooks.push({type:s.attrs['github.copilot.hook.type']||s.name,dur:s.dur,t:s.start,span:s});
+  // invocations (one per trace that has genai spans, or any trace when host spans are on)
+  const byTrace=new Map();
+  for(const s of spans){(byTrace.get(s.trace)||byTrace.set(s.trace,[]).get(s.trace)).push(s);}
+  D.invs=[];
+  for(const [trace,arr] of byTrace){
+    const gen=arr.some(s=>['agent','llm','tool','perm'].includes(s.cls));
+    if(!gen&&!F.timing)continue;
+    const root=tAgentSpan.get(trace), llm=D.llm.filter(c=>c.trace===trace), tools=D.tools.filter(c=>c.trace===trace);
+    const start=Math.min(...arr.map(s=>s.start)), end=Math.max(...arr.map(s=>s.end));
+    const ra=root?root.attrs:{};
+    D.invs.push({trace,root,start,end,dur:root?root.dur:end-start,conv:tConv.get(trace)||'',agent:root?agentLabel(ra):(gen?'(no agent span)':'host / startup'),
+      repo:ra['github.copilot.git.repository']||'',branch:ra['github.copilot.git.branch']||'',sha:ra['github.copilot.git.commit_sha']||'',
+      llm,tools,in:sum(llm.map(c=>c.in)),out:sum(llm.map(c=>c.out)),aiu:sum(llm.map(c=>c.aiu)),nSpans:arr.length,
+      err:arr.some(s=>s.err&&s.cls!=='host'),gen});
+  }
+  D.invs.sort((a,b)=>b.start-a.start);
+  // search filter on invocations (name/tool/id match)
+  if(q){D.invs=D.invs.filter(i=>(i.agent+' '+i.conv+' '+i.trace+' '+i.repo+' '+i.branch+' '+i.tools.map(t=>t.name).join(' ')+' '+i.llm.map(c=>c.model).join(' ')).toLowerCase().includes(q));}
+  // sessions
+  const sm=new Map();
+  for(const i of D.invs){if(!i.conv)continue;let c=sm.get(i.conv);if(!c){c={conv:i.conv,start:i.start,end:i.end,runs:0,llm:0,tools:0,mcp:0,in:0,out:0,aiu:0,repo:i.repo,branch:i.branch,sha:i.sha,agents:new Set(),err:0};sm.set(i.conv,c);}
+    c.start=Math.min(c.start,i.start);c.end=Math.max(c.end,i.end);c.runs++;c.llm+=i.llm.length;c.tools+=i.tools.length;c.mcp+=i.tools.filter(t=>t.mcp).length;c.in+=i.in;c.out+=i.out;c.aiu+=i.aiu;
+    if(i.agent)c.agents.add(i.agent);if(!c.repo&&i.repo){c.repo=i.repo;c.branch=i.branch;c.sha=i.sha;}if(i.err)c.err++;}
+  D.sessions=[...sm.values()].sort((a,b)=>b.start-a.start);
+  // KPIs
+  const L=D.llm,T=D.tools,durs=L.map(c=>c.dur),tt=L.filter(c=>c.ttft!=null).map(c=>c.ttft);
+  D.k={sessions:D.sessions.length,runs:D.invs.filter(i=>i.root).length,llm:L.length,tools:T.length,mcp:T.filter(t=>t.mcp).length,
+    in:sum(L.map(c=>c.in)),out:sum(L.map(c=>c.out)),cr:sum(L.map(c=>c.cr)),cw:sum(L.map(c=>c.cw)),rs:sum(L.map(c=>c.rs)),aiu:sum(L.map(c=>c.aiu)),
+    p50:quant(durs,.5),p95:quant(durs,.95),ttft:avg(tt),toolFail:T.filter(t=>t.err).length,llmFail:L.filter(c=>c.err).length,
+    permOk:D.perms.filter(p=>p.result==='approved').length,permBad:D.perms.filter(p=>p.result!=='approved').length};
+  D.k.cacheRate=D.k.in?D.k.cr/D.k.in:null;
+}
+
+/* =====================================================================
+   rendering plumbing
+   ===================================================================== */
+let renderQueued=false;
+function scheduleRender(){if(renderQueued)return;renderQueued=true;requestAnimationFrame(()=>{renderQueued=false;render();});}
+const TABS=[['overview','Overview'],['sessions','Sessions'],['traces','Traces'],['feed','Activity'],['llm','LLM calls'],['tools','Tools & MCP'],['explorer','Span explorer'],['metrics','Metrics'],['coverage','Requirements coverage']];
+function renderTabs(){
+  const badge={sessions:D.sessions?.length,traces:D.invs?.length,llm:D.llm?.length,tools:D.tools?.length};
+  $('#tabs').innerHTML=TABS.map(([k,l])=>`<button class="tab ${S.tab===k?'on':''}" data-tab="${k}"><span class="ti">${ICON[k]||''}</span>${l}${badge[k]?`<span class="badge">${badge[k]}</span>`:''}</button>`).join('');
+}
+function syncFilters(){
+  const fill=(id,vals,cur,all,lab)=>{const el=$(id);const sig=vals.join('|')+cur;if(el._sig===sig)return;el._sig=sig;el.innerHTML=`<option value="">${all}</option>`+vals.map(v=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(lab?lab(v):v)}</option>`).join('');};
+  fill('#fConv',D.optConv,S.f.conv,'All sessions',v=>short(v,8)+'…  '+(D.sessions.find(s=>s.conv===v)?.repo||''));
+  fill('#fAgent',D.optAgent,S.f.agent,'All agents');
+  fill('#fModel',D.optModel,S.f.model,'All models');
+  $('#winChip').innerHTML=S.f.from?`<button class="btn sm" data-act="clearWin">⏱ ${fmtClock(S.f.from)} – ${fmtClock(S.f.to)} ✕</button>`:'';
+  $('#counts').textContent=S.rows?`${fmtInt(S.rows)} records · ${fmtInt(S.spans.size)} spans · ${fmtInt(S.metrics.size)} metric series`:'';
+}
+function render(){
+  if(!S.dirty&&S._lastTab===S.tab&&!S.force)return;
+  S.dirty=false;S.force=false;S._lastTab=S.tab;
+  derive();syncFilters();renderTabs();
+  const v=$('#view');
+  if(!S.spans.size&&!S.metrics.size){v.innerHTML=emptyState();bindDrop();return;}
+  const fn={overview:vOverview,sessions:vSessions,traces:vTraces,feed:vFeed,llm:vLLM,tools:vTools,explorer:vExplorer,metrics:vMetrics,coverage:vCoverage}[S.tab]||vOverview;
+  v.innerHTML=fn();if(S.enter){v.classList.remove('enter');void v.offsetWidth;v.classList.add('enter');S.enter=false;}else v.classList.remove('enter');drawCharts();
+  if(S.selSpan&&$('#drawer').classList.contains('open')){const s=S.spans.get(S.selSpan);if(s)$('#drawer').innerHTML=drawerHTML(s);}
+}
+function emptyState(){
+  return `<div class="drop" id="drop">
+    <h2>Open the Copilot telemetry file</h2>
+    <p>Pick the JSON-lines file that VS Code writes with the OTel <b>file</b> exporter, or drop it here. In Edge or Chrome the viewer then live-tails it &mdash; no server, no Docker, no install.</p>
+    <p><button class="btn primary" data-open>Open telemetry file</button></p>
+    <p class="hint" style="font-size:12px">Not producing a file yet? Add this to your <b>User</b> <code>settings.json</code>, reload VS Code, and run one agent-mode chat:</p>
+    <div class="snip"><button class="btn sm" data-copy="#snipTxt">Copy</button><pre id="snipTxt">"chat.agentHost.otel.enabled": true,
+"chat.agentHost.otel.exporterType": "file",
+"chat.agentHost.otel.outfile": "C:/telemetry/copilot-otel.jsonl",
+"chat.agentHost.otel.captureContent": false</pre></div>
+    <p class="hint" style="font-size:12px">For the older Chat extension harness use the <code>github.copilot.chat.otel.*</code> equivalents. Prompt and response content stays off unless you enable <code>captureContent</code>.</p>
+  </div>`;
+}
+function bindDrop(){const d=$('#drop');if(!d)return;}
+document.addEventListener('dragover',e=>{e.preventDefault();$('#drop')?.classList.add('over');});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#drop')?.classList.remove('over');});
+document.addEventListener('drop',async e=>{
+  e.preventDefault();$('#drop')?.classList.remove('over');
+  const it=e.dataTransfer.items&&e.dataTransfer.items[0];
+  if(it&&it.getAsFileSystemHandle){try{const h=await it.getAsFileSystemHandle();if(h&&h.kind==='file'){await useHandle(h);return;}}catch{}}
+  const f=e.dataTransfer.files[0];if(f)await useFile(f);
+});
+
+/* ---------- tooltip ---------- */
+const tip=$('#tip');
+document.addEventListener('mousemove',e=>{
+  const el=e.target.closest&&e.target.closest('[data-tip]');
+  if(!el){tip.style.display='none';return;}
+  tip.innerHTML=el.getAttribute('data-tip');tip.style.display='block';
+  const r=tip.getBoundingClientRect();let x=e.clientX+14,y=e.clientY+16;
+  if(x+r.width>innerWidth-8)x=e.clientX-r.width-14;if(y+r.height>innerHeight-8)y=e.clientY-r.height-12;
+  tip.style.left=Math.max(6,x)+'px';tip.style.top=Math.max(6,y)+'px';
+});
+document.addEventListener('mouseleave',()=>tip.style.display='none');
+
+/* ---------- generic table ---------- */
+function tbl(id,cols,rows,o={}){
+  const st=S.sort[id]||o.sort;let data=rows.slice();
+  if(st){const c=cols.find(c=>c.k===st.k);if(c){const g=r=>{const v=c.v?c.v(r):r[c.k];return v==null?-Infinity:v;};data.sort((a,b)=>{const x=g(a),y=g(b);return (x>y?1:x<y?-1:0)*st.dir;});}}
+  const lim=o.limit||250,shown=data.slice(0,lim);
+  if(!rows.length)return `<div class="empty">${o.empty||'Nothing to show for the current filters.'}</div>`;
+  return `<div class="tbl-wrap" ${o.maxH?`style="max-height:${o.maxH}px"`:''}><table class="tbl" data-id="${id}"><thead><tr>${cols.map(c=>`<th class="${c.r?'r':''}" data-k="${c.k}">${esc(c.label)}${st&&st.k===c.k?(st.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead>
+  <tbody>${shown.map(r=>`<tr ${o.act?`data-act="${esc(o.act(r))}"`:''} class="${o.sel&&o.sel(r)?'sel':''}">${cols.map(c=>`<td class="${c.r?'r num':''}">${c.f?c.f(r):esc(r[c.k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  ${data.length>lim?`<div class="more">Showing ${lim} of ${fmtInt(data.length)} rows — narrow the filters to see the rest.</div>`:''}`;
+}
+const chip=(txt,cls='')=>`<span class="chip ${cls}">${esc(txt)}</span>`;
+const typeChip=c=>chip(TYPES[c]||c,'t-'+c);
+const statusPill=(st,label)=>`<span class="status ${st}"><b>${{ok:'✓',warn:'!',bad:'✕',na:'–',info:'i'}[st]}</b>${esc(label)}</span>`;
+const sw=(c,l)=>`<span><i class="sw ${c}"></i>${l}</span>`;
+
+/* =====================================================================
+   OVERVIEW
+   ===================================================================== */
+function insights(){
+  const out=[],L=D.llm,T=D.tools,k=D.k;
+  const add=(ic,t)=>out.push(`<li><span class="ic">${ic}</span><div>${t}</div></li>`);
+  if(!L.length&&!T.length)return `<div class="empty">No LLM or tool spans in the current view.</div>`;
+  if(L.length){
+    const slow=L.reduce((a,b)=>b.dur>a.dur?b:a),big=L.reduce((a,b)=>b.in+b.out>a.in+a.out?b:a);
+    add('⏱',`Slowest call: <a href="#" data-act="span:${slow.id}"><b>${fmtMs(slow.dur)}</b></a> on ${esc(slow.model)} (TTFT ${fmtMs(slow.ttft)}).`);
+    add('Σ',`Largest call: <a href="#" data-act="span:${big.id}"><b>${fmtN(big.in)} in / ${fmtN(big.out)} out</b></a> tokens.`);
+    if(k.out&&k.rs/k.out>.4)add('🧠',`Reasoning is <b>${pct(k.rs,k.out)}</b> of output tokens — most output is hidden thinking.`);
+    if(k.in)add('⚡',`<b>${pct(k.cr,k.in)}</b> of input tokens were cache reads${k.cr/k.in<.2?' — low reuse, mostly fresh context':''}.`);
+    const slowTtft=L.filter(c=>c.ttft!=null&&c.ttft>10000).length;if(slowTtft)add('🐢',`${slowTtft} call${slowTtft>1?'s':''} waited more than 10 s for the first token.`);
+    const models=[...new Set(L.map(c=>c.model))];if(models.length>1)add('◫',`${models.length} models used: ${models.map(esc).join(', ')}.`);
+  }
+  if(T.length){
+    const by={};T.forEach(t=>by[t.name]=(by[t.name]||0)+1);const top=Object.entries(by).sort((a,b)=>b[1]-a[1])[0];
+    add('🛠',`Most-used tool: <b>${esc(top[0])}</b> (${top[1]} call${top[1]>1?'s':''}).`);
+    if(k.toolFail)add('✕',`<b>${k.toolFail}</b> tool call${k.toolFail>1?'s':''} failed.`);
+  }
+  if(!k.mcp)add('i',`No MCP tool calls in view yet. Run a prompt that uses an MCP server to see them here.`);
+  else add('🔌',`<b>${k.mcp}</b> MCP tool call${k.mcp>1?'s':''} captured.`);
+  return `<ul class="insights">${out.join('')}</ul>`;
+}
+function toolBars(){
+  const by=new Map();
+  for(const t of D.tools){let e=by.get(t.name);if(!e)by.set(t.name,e={name:t.name,ok:0,bad:0,mcp:false,dur:[]});t.err?e.bad++:e.ok++;e.mcp=e.mcp||t.mcp;e.dur.push(t.dur);}
+  const rows=[...by.values()].sort((a,b)=>(b.ok+b.bad)-(a.ok+a.bad)).slice(0,12);
+  if(!rows.length)return '<div class="empty">No tool calls in the current view.</div>';
+  const max=Math.max(...rows.map(r=>r.ok+r.bad));
+  return rows.map(r=>`<div class="hbar" data-tip="<b>${esc(r.name)}</b><br>${r.ok} ok · ${r.bad} failed<br><span class='m'>avg ${fmtMs(avg(r.dur))} · max ${fmtMs(Math.max(...r.dur))}</span>">
+    <div class="hl">${esc(r.name)} ${r.mcp?'<span class="chip mcp">MCP</span>':''}</div>
+    <div class="hb"><i class="b-s2" style="width:${r.ok/max*100}%"></i>${r.bad?`<i class="b-bad" style="width:${r.bad/max*100}%"></i>`:''}</div>
+    <div class="hv num">${r.ok+r.bad}${r.bad?` <span style="color:var(--bad-ink)">(${r.bad} ✕)</span>`:''}</div></div>`).join('');
+}
+function timeBreakdown(){
+  const runs=D.invs.filter(i=>i.root).slice(0,8);
+  if(!runs.length)return '<div class="empty">No agent runs in the current view.</div>';
+  const max=Math.max(...runs.map(r=>r.dur||1));
+  return runs.map(r=>{
+    const l=sum(r.llm.map(c=>c.dur)),t=sum(r.tools.map(c=>c.dur)),o=Math.max(0,r.dur-l-t),w=x=>x/max*100;
+    return `<div class="hbar" style="grid-template-columns:minmax(90px,170px) 1fr 74px" data-tip="<b>${esc(r.agent)}</b> · ${fmtClock(r.start)}<br><i class='sw s1'></i> LLM ${fmtMs(l)} (${pct(l,r.dur)})<br><i class='sw s2'></i> Tools ${fmtMs(t)} (${pct(t,r.dur)})<br><i class='sw n'></i> Other ${fmtMs(o)} (${pct(o,r.dur)})">
+      <div class="hl"><a href="#" data-act="trace:${r.trace}">${esc(r.agent)}</a> <span style="color:var(--ink-3)">${fmtClock(r.start)}</span></div>
+      <div class="hb"><i class="b-s1" style="width:${w(l)}%"></i><i class="b-s2" style="width:${w(t)}%"></i><i class="b-n" style="width:${w(o)}%;opacity:.55"></i></div>
+      <div class="hv num">${fmtMs(r.dur)}</div></div>`;}).join('');
+}
+
+/* ---------- SVG charts ---------- */
+function drawCharts(){
+  $$('[data-chart]').forEach(el=>{const w=Math.max(280,el.clientWidth||el.parentElement.clientWidth-32);const f={tokens:chTokens,latency:chLatency,cum:chCum,timeline:chTimeline}[el.dataset.chart];if(f)el.innerHTML=f(w);});
+}
+const noData=m=>`<div class="empty">${m||'No data in the current view.'}</div>`;
+function frame(w,H,m,ticks,max,fmt){
+  const iw=w-m.l-m.r,ih=H-m.t-m.b,y=v=>m.t+ih-(v/max)*ih;let g='';
+  ticks.forEach(t=>{g+=`<line class="grid" x1="${m.l}" x2="${w-m.r}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${m.l-8}" y="${y(t)+4}" text-anchor="end">${fmt(t)}</text>`;});
+  return {g,y,iw,ih};
+}
+function stackedBars(calls,w,segs,fmtY,tipFn){
+  const H=230,m={l:54,r:10,t:10,b:30};
+  const tot=c=>sum(segs.map(s=>s.v(c)));const {ticks,max}=axisTicks(Math.max(...calls.map(tot)));
+  const fr=frame(w,H,m,ticks,max,fmtY);let g=fr.g;
+  const band=fr.iw/calls.length,bw=Math.max(2,Math.min(44,band-2));
+  calls.forEach((c,i)=>{
+    const x=m.l+band*i+(band-bw)/2;let yy=fr.y(0);
+    for(const sg of segs){const v=sg.v(c);if(v<=0)continue;const hh=v/max*fr.ih;yy-=hh;g+=`<rect class="seg ${sg.cls}" x="${x.toFixed(1)}" y="${yy.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(hh,.6).toFixed(1)}" rx="1.5"/>`;}
+    g+=`<rect class="hit" x="${(m.l+band*i).toFixed(1)}" y="${m.t}" width="${band.toFixed(1)}" height="${fr.ih}" data-tip="${esc(tipFn(c))}" data-act="span:${c.id}"/>`;
+  });
+  g+=`<line class="axis" x1="${m.l}" x2="${w-m.r}" y1="${fr.y(0)}" y2="${fr.y(0)}"/>`;
+  g+=`<text class="tick" x="${m.l}" y="${H-8}">${fmtClock(calls[0].t)}</text><text class="tick" x="${w-m.r}" y="${H-8}" text-anchor="end">${fmtClock(calls[calls.length-1].t)}</text>`;
+  if(D.llm.length>calls.length)g+=`<text class="tick" x="${w/2}" y="${H-8}" text-anchor="middle">showing latest ${calls.length} of ${D.llm.length}</text>`;
+  return `<svg width="${w}" height="${H}" role="img" aria-label="Stacked bar chart per LLM call">${g}</svg>`;
+}
+function chTokens(w){
+  const calls=D.llm.slice(-80);if(!calls.length)return noData('No LLM calls in the current view.');
+  return stackedBars(calls,w,[{cls:'s1',v:c=>Math.min(c.cr,c.in)},{cls:'s2',v:c=>Math.max(0,c.in-c.cr)},{cls:'s3',v:c=>c.out}],fmtN,c=>
+    `<b>${esc(c.model)}</b> <span class="m">${fmtClock(c.t)} · turn ${esc(c.turn)}</span><br><i class="sw s1"></i> Cached input ${fmtInt(Math.min(c.cr,c.in))}<br><i class="sw s2"></i> Fresh input ${fmtInt(c.fresh)} <span class="m">(cache write ${fmtInt(c.cw)})</span><br><i class="sw s3"></i> Output ${fmtInt(c.out)} <span class="m">(reasoning ${fmtInt(c.rs)})</span><br><span class="m">${fmtMs(c.dur)} · ${fmtAIU(c.aiu)} AIU</span>`);
+}
+function chLatency(w){
+  const calls=D.llm.slice(-80);if(!calls.length)return noData('No LLM calls in the current view.');
+  return stackedBars(calls,w,[{cls:'s2',v:c=>Math.min(c.ttft??0,c.dur)},{cls:'s1',v:c=>c.dur-Math.min(c.ttft??0,c.dur)}],fmtMs,c=>
+    `<b>${esc(c.model)}</b> <span class="m">${fmtClock(c.t)}</span><br>Total <b>${fmtMs(c.dur)}</b><br><i class="sw s2"></i> First token after ${fmtMs(c.ttft)}<br><i class="sw s1"></i> Generation ${fmtMs(c.dur-(c.ttft||0))}<br><span class="m">server reported ${fmtMs(c.srv)} · finish: ${esc(c.finish||'–')}</span>`);
+}
+function chCum(w){
+  const L=D.llm;if(!L.length)return noData('No LLM calls in the current view.');
+  const H=230,m={l:54,r:46,t:12,b:30};let run=0;const pts=L.map(c=>({t:c.t,v:(run+=c.aiu),c}));
+  const {ticks,max}=axisTicks(run||1);const fr=frame(w,H,m,ticks,max,fmtAIU);
+  const t0=pts[0].t,t1=pts[pts.length-1].t,x=t=>m.l+(t1===t0?fr.iw/2:(t-t0)/(t1-t0)*fr.iw);
+  let d=`M${x(pts[0].t)},${fr.y(0)}`;pts.forEach(p=>d+=` L${x(p.t).toFixed(1)},${fr.y(p.v).toFixed(1)}`);
+  const line=pts.map((p,i)=>`${i?'L':'M'}${x(p.t).toFixed(1)},${fr.y(p.v).toFixed(1)}`).join(' '),area=d+` L${x(t1)},${fr.y(0)} Z`;
+  let g=fr.g+`<path class="area" d="${area}"/><path class="ln" d="${line}"/>`;
+  const last=pts[pts.length-1];g+=`<circle cx="${x(last.t)}" cy="${fr.y(last.v)}" r="4" class="s1" stroke="var(--surface)" stroke-width="2"/><text class="tick" x="${x(last.t)+8}" y="${fr.y(last.v)+4}" style="fill:var(--ink)">${fmtAIU(last.v)}</text>`;
+  pts.forEach((p,i)=>{const band=Math.max(8,fr.iw/pts.length);g+=`<rect class="hit" x="${(x(p.t)-band/2).toFixed(1)}" y="${m.t}" width="${band.toFixed(1)}" height="${fr.ih}" data-tip="<b>${fmtClock(p.t)}</b><br>Running total ${fmtAIU(p.v)} AIU<br><span class='m'>+${fmtAIU(p.c.aiu)} · ${esc(p.c.model)}</span>" data-act="span:${p.c.id}"/>`;});
+  g+=`<line class="axis" x1="${m.l}" x2="${w-m.r}" y1="${fr.y(0)}" y2="${fr.y(0)}"/><text class="tick" x="${m.l}" y="${H-8}">${fmtClock(t0)}</text><text class="tick" x="${w-m.r}" y="${H-8}" text-anchor="end">${fmtClock(t1)}</text>`;
+  return `<svg width="${w}" height="${H}" role="img" aria-label="Cumulative usage line chart">${g}</svg>`;
+}
+function chTimeline(w){
+  const items=D.spans.filter(s=>['agent','llm','tool','perm'].includes(s.cls));if(!items.length)return noData('No agent activity in the current view.');
+  const lanes=[['agent','Agent runs'],['llm','LLM calls'],['tool','Tool calls'],['perm','Permissions']].filter(([c])=>items.some(s=>s.cls===c));
+  const m={l:96,r:12,t:6,b:28},LH=26,H=m.t+m.b+lanes.length*(LH+6);
+  const t0=Math.min(...items.map(s=>s.start)),t1=Math.max(...items.map(s=>s.end)),T=Math.max(1,t1-t0),iw=w-m.l-m.r,x=t=>m.l+(t-t0)/T*iw;
+  let g='';const n=6;
+  for(let i=0;i<=n;i++){const t=t0+T*i/n,xx=x(t);g+=`<line class="grid" x1="${xx}" x2="${xx}" y1="${m.t}" y2="${H-m.b}"/><text class="tick" x="${xx}" y="${H-8}" text-anchor="${i===0?'start':i===n?'end':'middle'}">${fmtClock(t)}</text>`;}
+  lanes.forEach(([c,l],li)=>{const y=m.t+li*(LH+6);g+=`<text class="lane-label" x="${m.l-10}" y="${y+LH/2+4}" text-anchor="end">${l}</text>`;
+    items.filter(s=>s.cls===c).forEach(s=>{const lab=s.cls==='tool'?(s.attrs['gen_ai.tool.name']||s.name):s.cls==='llm'?s.name:s.cls==='agent'?agentLabel(s.attrs):(s.attrs['github.copilot.permission.kind']+' · '+s.attrs['github.copilot.permission.result']);
+      g+=`<rect class="bar-t t-${c}" x="${x(s.start).toFixed(1)}" y="${y+3}" width="${Math.max(3,x(s.end)-x(s.start)).toFixed(1)}" height="${LH-6}" rx="3" data-act="span:${s.id}" data-tip="<b>${esc(lab)}</b><br>${fmtClock(s.start)} · ${fmtMs(s.dur)}${s.err?'<br>✕ error':''}"/>`;});});
+  return `<svg class="brushable" data-t0="${t0}" data-T="${T}" data-ml="${m.l}" data-iw="${iw}" width="${w}" height="${H}" role="img" aria-label="Activity timeline (drag to zoom)">${g}</svg>`;
+}
+
+/* =====================================================================
+   SESSIONS
+   ===================================================================== */
+function vSessions(){
+  const cols=[
+    {k:'start',label:'Started',f:r=>fmtDT(r.start),v:r=>r.start},
+    {k:'conv',label:'Session ID',f:r=>`<span class="mono">${esc(short(r.conv,13))}…</span>`},
+    {k:'repo',label:'Repository',f:r=>esc(r.repo||'–')},
+    {k:'branch',label:'Branch',f:r=>esc(r.branch||'–')},
+    {k:'sha',label:'Commit',f:r=>r.sha?`<span class="mono">${esc(short(r.sha,7))}</span>`:'–'},
+    {k:'agents',label:'Agents',f:r=>esc([...r.agents].join(', ')||'–'),v:r=>[...r.agents].join()},
+    {k:'runs',label:'Runs',r:1},{k:'llm',label:'LLM calls',r:1},
+    {k:'tools',label:'Tools',r:1,f:r=>r.tools+(r.mcp?` <span class="chip mcp">${r.mcp} MCP</span>`:'')},
+    {k:'in',label:'In tokens',r:1,f:r=>fmtN(r.in)},{k:'out',label:'Out tokens',r:1,f:r=>fmtN(r.out)},
+    {k:'aiu',label:'AIU',r:1,f:r=>fmtAIU(r.aiu)},
+    {k:'dur',label:'Span',r:1,f:r=>fmtMs(r.end-r.start),v:r=>r.end-r.start},
+    {k:'err',label:'Status',f:r=>r.err?statusPill('bad',r.err+' with errors'):statusPill('ok','ok'),v:r=>r.err}
+  ];
+  return sessionCards()+`<div class="card"><h3>Sessions</h3><div class="hint">One row per <code>gen_ai.conversation.id</code> — the unified session identifier. Click a row to filter everything to that session.</div>
+    ${tbl('sessions',cols,D.sessions,{act:r=>'conv:'+r.conv,sel:r=>r.conv===S.f.conv,sort:{k:'start',dir:-1},empty:'No sessions with agent activity in the current view.'})}</div>`;
+}
+
+/* =====================================================================
+   TRACES (waterfall)
+   ===================================================================== */
+function vTraces(){
+  const invs=D.invs;
+  if(!invs.length)return `<div class="card"><div class="empty">No traces in the current view.</div></div>`;
+  if(!invs.find(i=>i.trace===S.selTrace)||(S.f.follow&&S.liveNew))S.selTrace=invs[0].trace;
+  S.liveNew=false;
+  const list=invs.map(i=>`<div class="tcard ${i.trace===S.selTrace?'sel':''}" data-act="trace:${i.trace}">
+      <div class="r1"><span>${esc(i.agent)}</span><span class="num">${fmtMs(i.dur)}</span></div>
+      <div class="r2"><span>${fmtDT(i.start)}</span><span>${i.llm.length} LLM</span><span>${i.tools.length} tools</span><span>${fmtN(i.in+i.out)} tok</span>${i.err?'<span style="color:var(--bad-ink)">✕ errors</span>':''}</div>
+      <div class="r2 mono"><span>trace ${esc(short(i.trace,8))}</span>${i.conv?`<span>session ${esc(short(i.conv,8))}</span>`:''}</div></div>`).join('');
+  return `<div class="split"><div class="tlist">${list}</div><div>${waterfall(invs.find(i=>i.trace===S.selTrace))}</div></div>`;
+}
+function waterfall(inv){
+  const spans=[...S.spans.values()].filter(s=>s.trace===inv.trace&&(S.f.timing||s.cls!=='host'));
+  const ids=new Set(spans.map(s=>s.id)),kids=new Map();
+  spans.forEach(s=>{const p=ids.has(s.parent)?s.parent:'';(kids.get(p)||kids.set(p,[]).get(p)).push(s);});
+  kids.forEach(a=>a.sort((x,y)=>x.start-y.start||y.dur-x.dur));
+  const rows=[];(function walk(p,d){for(const s of kids.get(p)||[]){if(rows.length>700)return;rows.push({s,d,has:kids.has(s.id)});if(!S.collapsed.has(s.id))walk(s.id,d+1);}})('',0);
+  const t0=Math.min(...spans.map(s=>s.start)),t1=Math.max(...spans.map(s=>s.end)),T=Math.max(1,t1-t0);
+  const ticks=[0,.25,.5,.75,1].map(f=>`<span style="left:${f*100}%">${fmtMs(T*f)}</span>`).join('');
+  const label=s=>{const a=s.attrs;
+    if(s.cls==='llm')return `<span>${esc(s.name)}</span><span class="meta">${fmtN(num(a['gen_ai.usage.input_tokens']))} in · ${fmtN(num(a['gen_ai.usage.output_tokens']))} out</span>`;
+    if(s.cls==='tool'){return `<span>${esc(a['gen_ai.tool.name']||s.name)}</span>${isMcp(s)?'<span class="chip mcp">MCP</span>':''}`;}
+    if(s.cls==='agent')return `<span><b>${esc(agentLabel(a))}</b></span><span class="meta">${esc(a['github.copilot.git.repository']||'')}</span>`;
+    if(s.cls==='perm')return `<span>permission</span><span class="meta">${esc(a['github.copilot.permission.kind']||'')} · ${esc(a['github.copilot.permission.result']||'')}</span>`;
+    return `<span>${esc(s.name)}</span>`;};
+  const body=rows.map(({s,d,has})=>{
+    const left=(s.start-t0)/T*100,wd=Math.max(s.dur/T*100,.35);
+    const evs=s.events.filter(e=>isFinite(e.t)&&/mcp|user\.message|hook\.start/.test(e.name)).map(e=>`<i class="wf-ev" style="left:${Math.min(99.6,(e.t-t0)/T*100)}%" data-tip="<b>${esc(e.name.replace('github.copilot.',''))}</b><br><span class='m'>+${fmtMs(e.t-t0)}</span>"></i>`).join('');
+    return `<div class="wf-row ${s.id===S.selSpan?'sel':''}" data-act="span:${s.id}">
+      <div class="wf-name" style="padding-left:${10+d*16}px"><span class="caret" data-collapse="${s.id}">${has?(S.collapsed.has(s.id)?'▸':'▾'):''}</span><i class="dot t-${s.cls}"></i>${label(s)}</div>
+      <div class="wf-lane"><div class="wf-bar t-${s.cls} ${s.err?'err':''}" style="left:${left}%;width:${wd}%" data-tip="<b>${esc(s.name)}</b><br>${fmtClock(s.start)} · +${fmtMs(s.start-t0)} · ${fmtMs(s.dur)}"></div>${evs}</div>
+      <div class="wf-dur">${fmtMs(s.dur)}</div></div>`;}).join('');
+  const meta=[['Agent',inv.agent],['Repository',inv.repo||'–'],['Branch',inv.branch||'–'],['Commit',short(inv.sha,10)],['Session',short(inv.conv,13)],['Trace',short(inv.trace,13)]];
+  return `<div class="card" style="margin-bottom:12px"><div class="head"><div><h3>${esc(inv.agent)} <span style="color:var(--ink-2);font-weight:500">· ${fmtDT(inv.start)} · ${fmtMs(inv.dur)}</span></h3>
+      <div class="hint mono" style="margin:6px 0 0">${meta.map(([a,b])=>`${a}: <b style="color:var(--ink)">${esc(b)}</b>`).join(' &nbsp;·&nbsp; ')}</div></div>
+      <div><button class="btn sm" data-act="collapseAll">Collapse all</button> <button class="btn sm" data-act="expandAll">Expand all</button></div></div></div>
+    ${runStrip(inv)}<div class="wf"><div class="wf-head"><div>Span</div><div class="wf-ticks">${ticks}</div><div style="text-align:right">Duration</div></div>${body}</div>
+    ${rows.length>700?'<div class="more">Showing the first 700 spans of this trace.</div>':''}`;
+}
+
+/* =====================================================================
+   LLM CALLS
+   ===================================================================== */
+function vLLM(){
+  const L=D.llm,by=new Map();
+  for(const c of L){let e=by.get(c.model);if(!e)by.set(c.model,e={model:c.model,n:0,in:0,out:0,cr:0,rs:0,aiu:0,dur:[],ttft:[]});e.n++;e.in+=c.in;e.out+=c.out;e.cr+=c.cr;e.rs+=c.rs;e.aiu+=c.aiu;e.dur.push(c.dur);if(c.ttft!=null)e.ttft.push(c.ttft);}
+  const models=[...by.values()].map(e=>({...e,p50:quant(e.dur,.5),p95:quant(e.dur,.95),tt:avg(e.ttft)}));
+  const mcols=[{k:'model',label:'Model'},{k:'n',label:'Calls',r:1},{k:'in',label:'Input',r:1,f:r=>fmtN(r.in)},{k:'cr',label:'Cache read',r:1,f:r=>fmtN(r.cr)+' <span style="color:var(--ink-3)">('+pct(r.cr,r.in)+')</span>',v:r=>r.cr},
+    {k:'out',label:'Output',r:1,f:r=>fmtN(r.out)},{k:'rs',label:'Reasoning',r:1,f:r=>fmtN(r.rs)},{k:'p50',label:'p50 latency',r:1,f:r=>fmtMs(r.p50)},{k:'p95',label:'p95 latency',r:1,f:r=>fmtMs(r.p95)},{k:'tt',label:'Avg TTFT',r:1,f:r=>fmtMs(r.tt)},{k:'aiu',label:'AIU',r:1,f:r=>fmtAIU(r.aiu)}];
+  const q=S.f.q.trim().toLowerCase();
+  const rows=q?L.filter(c=>(c.model+c.finish+c.conv+c.agent).toLowerCase().includes(q)):L;
+  const cols=[{k:'t',label:'Time',f:c=>fmtClock(c.t),v:c=>c.t},{k:'model',label:'Model'},{k:'agent',label:'Agent'},{k:'initiator',label:'Initiator',f:c=>esc(c.initiator||'–')},{k:'turn',label:'Turn',r:1},
+    {k:'in',label:'Input',r:1,f:c=>fmtInt(c.in)},{k:'cr',label:'Cache read',r:1,f:c=>fmtInt(c.cr)},{k:'cw',label:'Cache write',r:1,f:c=>fmtInt(c.cw)},{k:'out',label:'Output',r:1,f:c=>fmtInt(c.out)},{k:'rs',label:'Reasoning',r:1,f:c=>fmtInt(c.rs)},
+    {k:'ttft',label:'TTFT',r:1,f:c=>fmtMs(c.ttft)},{k:'dur',label:'Duration',r:1,f:c=>fmtMs(c.dur)},{k:'aiu',label:'AIU',r:1,f:c=>fmtAIU(c.aiu)},
+    {k:'finish',label:'Finish',f:c=>c.err?statusPill('bad',c.finish||'error'):chip(c.finish||'–')}];
+  return `<div class="card"><h3>By model</h3><div class="hint">Models are grouped by the model the provider reported in the response.</div>${tbl('models',models.length?mcols:[],models,{sort:{k:'n',dir:-1}})}</div>
+    <div class="section-title">Every LLM call</div>
+    <div class="card" style="padding:12px">${tbl('llmcalls',cols,rows,{act:c=>'span:'+c.id,sort:{k:'t',dir:-1},sel:c=>c.id===S.selSpan,limit:400})}</div>`;
+}
+
+/* =====================================================================
+   TOOLS & MCP
+   ===================================================================== */
+function vTools(){
+  const by=new Map();
+  for(const t of D.tools){let e=by.get(t.name);if(!e)by.set(t.name,e={name:t.name,type:t.type,mcp:t.mcp,n:0,bad:0,dur:[],last:0});e.n++;if(t.err)e.bad++;e.dur.push(t.dur);e.last=Math.max(e.last,t.t);}
+  const tools=[...by.values()].map(e=>({...e,avg:avg(e.dur),p95:quant(e.dur,.95),max:Math.max(...e.dur)}));
+  const tcols=[{k:'name',label:'Tool',f:r=>`<b>${esc(r.name)}</b> ${r.mcp?'<span class="chip mcp">MCP</span>':''}`},{k:'type',label:'Type',f:r=>esc(r.type||'–')},{k:'n',label:'Calls',r:1},
+    {k:'bad',label:'Failures',r:1,f:r=>r.bad?`<span style="color:var(--bad-ink)">✕ ${r.bad}</span>`:'0'},{k:'avg',label:'Avg',r:1,f:r=>fmtMs(r.avg)},{k:'p95',label:'p95',r:1,f:r=>fmtMs(r.p95)},{k:'max',label:'Max',r:1,f:r=>fmtMs(r.max)},{k:'last',label:'Last call',f:r=>fmtClock(r.last),v:r=>r.last}];
+  // permissions
+  const pm=new Map();for(const p of D.perms){const k=p.kind+'|'+p.result;let e=pm.get(k);if(!e)pm.set(k,e={kind:p.kind,result:p.result,n:0,dur:[]});e.n++;e.dur.push(p.dur);}
+  const pcols=[{k:'kind',label:'Permission kind'},{k:'result',label:'Result',f:r=>r.result==='approved'?statusPill('ok','approved'):statusPill('bad',r.result)},{k:'n',label:'Count',r:1},{k:'d',label:'Avg decision time',r:1,f:r=>fmtMs(avg(r.dur)),v:r=>avg(r.dur)}];
+  // hooks
+  const hm=new Map();for(const h of D.hooks){let e=hm.get(h.type);if(!e)hm.set(h.type,e={type:h.type,n:0,dur:[]});e.n++;e.dur.push(h.dur);}
+  const hcols=[{k:'type',label:'Hook'},{k:'n',label:'Runs',r:1},{k:'a',label:'Avg',r:1,f:r=>fmtMs(avg(r.dur)),v:r=>avg(r.dur)},{k:'m',label:'Max',r:1,f:r=>fmtMs(Math.max(...r.dur)),v:r=>Math.max(...r.dur)}];
+  // MCP servers
+  const srv=new Map();
+  for(const e of D.mcpEvents){if(!e.hash)continue;let s=srv.get(e.hash);if(!s)srv.set(e.hash,s={hash:e.hash,source:e.source,states:[],last:0});if(!s.states.includes(e.state))s.states.push(e.state);s.last=Math.max(s.last,e.t||0);}
+  for(const s of D.spans){const names=s.attrs['github.copilot.context.mcp_server_names'];if(names){try{JSON.parse(names).forEach(h=>{if(!srv.has(h))srv.set(h,{hash:h,source:'context',states:['in context'],last:s.start});});}catch{}}}
+  const scols=[{k:'hash',label:'Server (SHA-256 of name)',f:r=>`<span class="mono" data-tip="${esc(r.hash)}">${esc(short(r.hash,16))}…</span>`},{k:'source',label:'Source',f:r=>esc(r.source||'–')},{k:'states',label:'Lifecycle',f:r=>r.states.map(s=>chip(s)).join(' '),v:r=>r.states.join()}];
+  const conn=[...S.metrics.values()].filter(m=>m.name==='github.copilot.mcp.server.connection.count');
+  const connByOutcome={};conn.forEach(m=>connByOutcome[m.attrs.outcome||'?']=(connByOutcome[m.attrs.outcome||'?']||0)+num(m.value));
+  const lines=m=>sum([...S.metrics.values()].filter(x=>x.name===m).flatMap(x=>num(x.value)));
+  const mcpCalls=D.tools.filter(t=>t.mcp).length;
+  return `<div class="grid">
+    <div class="card c12"><h3>Tool calls</h3><div class="hint">From <code>execute_tool</code> spans. MCP detection is heuristic (tool name / type / attributes mention “mcp”) — confirm against a real MCP call.</div>${tbl('tools',tcols,tools,{sort:{k:'n',dir:-1},empty:'No tool calls in the current view.'})}</div>
+    <div class="card c7"><h3>MCP servers</h3><div class="hint">Server names are hashed by the exporter. ${mcpCalls?`<b>${mcpCalls}</b> MCP tool call${mcpCalls>1?'s':''} observed.`:'<b>No MCP tool calls observed yet</b> — servers below are registered or in context only.'}</div>
+      ${tbl('mcpsrv',scols,[...srv.values()],{empty:'No MCP servers reported.'})}
+      <div class="hint" style="margin-top:10px">Connection attempts (metric): ${Object.keys(connByOutcome).length?Object.entries(connByOutcome).map(([k,v])=>chip(k+': '+v)).join(' '):'–'}</div></div>
+    <div class="card c5"><h3>Permission decisions</h3><div class="hint">Every approval gate the agent hit.</div>${tbl('perms',pcols,[...pm.values()],{sort:{k:'n',dir:-1},empty:'No permission spans.'})}</div>
+    <div class="card c6"><h3>Hooks</h3><div class="hint">Lifecycle hooks (e.g. <code>sessionStart</code>) reported as span events.</div>${tbl('hooks',hcols,[...hm.values()],{sort:{k:'n',dir:-1},empty:'No hooks reported.'})}</div>
+    <div class="card c6"><h3>Code changes</h3><div class="hint">From metrics, cumulative per VS Code process.</div>
+      <div class="kpis" style="grid-template-columns:1fr 1fr">${kpi('Lines added',fmtInt(lines('github.copilot.code.lines_added')),'')}${kpi('Lines removed',fmtInt(lines('github.copilot.code.lines_removed')),'')}</div></div>
+  </div>`;
+}
+
+/* =====================================================================
+   SPAN EXPLORER
+   ===================================================================== */
+function vExplorer(){
+  const q=S.f.q.trim().toLowerCase();
+  const types=Object.keys(TYPES).filter(t=>t!=='host'||S.f.timing);
+  const chips=types.map(t=>`<label class="chk"><input type="checkbox" data-extype="${t}" ${S.exTypes.has(t)?'checked':''}> ${TYPES[t]}</label>`).join('');
+  let rows=D.spans.filter(s=>S.exTypes.has(s.cls)||(s.cls==='host'&&S.exTypes.has('host')));
+  if(q)rows=rows.filter(s=>(s.name+' '+s.id+' '+s.trace+' '+JSON.stringify(s.attrs)).toLowerCase().includes(q));
+  const cols=[{k:'start',label:'Time',f:s=>fmtClock(s.start)+'.'+pad(Math.floor(s.start%1000/10)),v:s=>s.start},{k:'cls',label:'Type',f:s=>typeChip(s.cls),v:s=>s.cls},{k:'name',label:'Name'},
+    {k:'dur',label:'Duration',r:1,f:s=>fmtMs(s.dur)},{k:'st',label:'Status',f:s=>s.err?statusPill('bad','error'):'<span style="color:var(--ink-3)">ok</span>',v:s=>s.err?1:0},
+    {k:'conv',label:'Session',f:s=>`<span class="mono">${esc(short(D.convOf(s),8))}</span>`,v:s=>D.convOf(s)},{k:'trace',label:'Trace',f:s=>`<span class="mono">${esc(short(s.trace,8))}</span>`},
+    {k:'id',label:'Span',f:s=>`<span class="mono">${esc(short(s.id,8))}</span>`}];
+  return `<div class="card"><div class="head"><div><h3>Span explorer</h3><div class="hint">Raw spans after the global filters. The search box matches names, ids and any attribute value.</div></div></div>
+    <div class="filters" style="border:0;background:none;padding:0 0 10px">${chips}</div>
+    ${tbl('spans',cols,rows,{act:s=>'span:'+s.id,sort:{k:'start',dir:-1},sel:s=>s.id===S.selSpan,limit:300})}</div>`;
+}
+
+/* =====================================================================
+   METRICS
+   ===================================================================== */
+function vMetrics(){
+  const q=S.f.q.trim().toLowerCase();
+  let rows=[...S.metrics.values()].map(m=>{const v=m.value,h=v&&typeof v==='object';return {...m,count:h?(v.count??sum((v.buckets?.counts)||[])):null,sum:h?v.sum:null,min:h?v.min:null,max:h?v.max:null,val:h?null:v,hist:h,label:Object.entries(m.attrs).map(([k,x])=>k.split('.').pop()+'='+x).join(' · ')};});
+  if(q)rows=rows.filter(r=>(r.name+' '+r.label).toLowerCase().includes(q));
+  const cols=[{k:'name',label:'Metric',f:r=>`<b>${esc(r.name)}</b>`},{k:'unit',label:'Unit'},{k:'label',label:'Attributes',f:r=>`<span style="color:var(--ink-2)">${esc(r.label||'–')}</span>`},
+    {k:'val',label:'Value',r:1,f:r=>r.hist?'–':fmtInt(r.val)},{k:'count',label:'Count',r:1,f:r=>r.hist?fmtInt(r.count):'–'},{k:'sum',label:'Sum',r:1,f:r=>r.hist?(+r.sum).toFixed(2):'–'},
+    {k:'avg',label:'Avg',r:1,f:r=>r.hist&&r.count?(r.sum/r.count).toFixed(3):'–',v:r=>r.hist&&r.count?r.sum/r.count:null},{k:'min',label:'Min',r:1,f:r=>r.hist&&r.min!=null?(+r.min).toFixed(3):'–'},{k:'max',label:'Max',r:1,f:r=>r.hist&&r.max!=null?(+r.max).toFixed(3):'–'},
+    {k:'end',label:'Updated',f:r=>fmtClock(r.end),v:r=>r.end}];
+  return `<div class="card"><h3>Metric series (latest cumulative value)</h3><div class="hint">Metrics are exported as running totals every minute or so. This table shows the newest snapshot per series, so values are never double-counted.</div>${tbl('metrics',cols,rows,{sort:{k:'name',dir:1},limit:300,empty:'No metrics in the file yet — they are flushed on an interval.'})}</div>`;
+}
+
+/* =====================================================================
+   REQUIREMENTS COVERAGE
+   ===================================================================== */
+const CONTENT_KEY=/^gen_ai\.(input|output)\.messages|system_instructions|tool\.call\.(arguments|result)|gen_ai\.prompt|gen_ai\.completion/;
+function vCoverage(){const all=D.all;const ck=coverageChecks().map(c=>[c.t,c.r,c.st,c.ev]);
+  const score=ck.filter(c=>c[2]==='ok').length,den=ck.filter(c=>c[2]!=='na'&&c[2]!=='info').length;
+  const times=all.map(s=>s.start),svcs=[...new Set(all.map(s=>s.svc+' '+s.ver).filter(Boolean))];
+  return `<div class="card"><div class="head"><div><h3>Requirements coverage</h3><div class="hint">Checked live against the loaded data (ignores the filters). Maps to Pillar 2 – Observability &amp; Tracing of the FDE requirements.</div></div><div>${statusPill(score===den?'ok':'warn',score+' of '+den+' passing')}</div></div>
+    <div class="cov"><div class="h">Check</div><div class="h">Status</div><div class="h">Evidence</div>
+    ${ck.map(([t,r,st,ev])=>`<div><b>${esc(t)}</b><div class="req">${esc(r)}</div></div><div>${statusPill(st,{ok:'Pass',warn:'Check',bad:'Missing',na:'Out of scope',info:'Note'}[st])}</div><div class="ev">${ev}</div>`).join('')}</div></div>
+    <div class="section-title">Data quality</div>
+    <div class="card"><dl class="kv">
+      <dt>Records parsed</dt><dd>${fmtInt(S.rows)} (${S.bad} unparseable lines)</dd>
+      <dt>Spans / metric series</dt><dd>${fmtInt(S.spans.size)} / ${fmtInt(S.metrics.size)}</dd>
+      <dt>Traces</dt><dd>${new Set(all.map(s=>s.trace)).size}</dd>
+      <dt>Time range</dt><dd>${times.length?fmtDT(Math.min(...times))+' → '+fmtDT(Math.max(...all.map(s=>s.end))):'–'}</dd>
+      <dt>Emitters</dt><dd>${svcs.map(esc).join('<br>')||'–'}</dd>
+      <dt>Source</dt><dd>${esc(S.srcName||'–')} (${S.mode})</dd></dl></div>`;
+}
+
+/* =====================================================================
+   DRAWER
+   ===================================================================== */
+function drawerHTML(s){
+  const a=s.attrs,keys=Object.keys(a).sort(),main=keys.filter(k=>!/session\.timing|vscode\.agent_host\./.test(k)),dim=keys.filter(k=>!main.includes(k));
+  const dl=ks=>ks.map(k=>`<dt>${esc(k)}</dt><dd>${esc(typeof a[k]==='object'?JSON.stringify(a[k]):a[k])}</dd>`).join('');
+  const raw=JSON.stringify({name:s.name,traceId:s.trace,spanId:s.id,parentSpanId:s.parent,start:s.start,end:s.end,status:s.status,attributes:a,events:s.events},null,2);
+  return `<header><div><h2>${esc(s.name)}</h2><div style="margin-top:6px">${typeChip(s.cls)} ${isMcp(s)&&s.cls==='tool'?'<span class="chip mcp">MCP</span>':''} ${s.err?statusPill('bad','error'):''}</div></div><button class="btn sm" data-act="closeDrawer">Close ✕</button></header>
+  <div class="body">
+    <dl class="kv"><dt>Start</dt><dd>${fmtDT(s.start)}.${pad(Math.floor(s.start%1000/10))}</dd><dt>Duration</dt><dd><b>${fmtMs(s.dur)}</b></dd>
+      <dt>Status</dt><dd>${s.status===2?'ERROR '+esc(s.statusMsg):s.status===1?'OK':'unset'}</dd><dt>Trace</dt><dd class="mono"><a href="#" data-act="trace:${s.trace}">${esc(s.trace)}</a></dd><dt>Span</dt><dd class="mono">${esc(s.id)}</dd>
+      <dt>Parent</dt><dd class="mono">${s.parent&&S.spans.has(s.parent)?`<a href="#" data-act="span:${s.parent}">${esc(s.parent)}</a>`:esc(s.parent||'– (root)')}</dd>
+      <dt>Session</dt><dd class="mono">${esc(D.convOf?D.convOf(s)||'–':'–')}</dd><dt>Emitter</dt><dd>${esc(s.svc)} ${esc(s.ver)}</dd></dl>
+    <h3 style="margin:16px 0 6px;font-size:12px;color:var(--ink-2)">Attributes</h3><dl class="kv">${dl(main)||'<dd>none</dd>'}</dl>
+    ${dim.length?`<details class="fold"><summary>Timing &amp; host attributes (${dim.length})</summary><dl class="kv dim" style="margin-top:8px">${dl(dim)}</dl></details>`:''}
+    ${s.events.length?`<details class="fold" open><summary>Events (${s.events.length})</summary>${s.events.map(e=>`<div style="margin-top:8px"><b>${esc(e.name.replace('github.copilot.',''))}</b> <span style="color:var(--ink-2)">+${fmtMs(e.t-s.start)}</span><dl class="kv dim">${Object.entries(e.a).map(([k,v])=>`<dt>${esc(k.replace('github.copilot.',''))}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>`).join('')}</details>`:''}
+    <details class="fold"><summary>Raw JSON</summary><div style="margin-top:6px"><button class="btn sm" data-copytext="${esc(raw)}">Copy</button></div><pre class="raw">${esc(raw)}</pre></details>
+  </div>`;
+}
+function openSpan(id){const s=S.spans.get(id);if(!s)return;S.selSpan=id;const d=$('#drawer');d.innerHTML=drawerHTML(s);d.classList.add('open');if(S.tab==='traces'||S.tab==='explorer'||S.tab==='llm')$$('.wf-row,.tbl tr[data-act]').forEach(r=>r.classList.toggle('sel',r.dataset.act==='span:'+id));}
+function closeDrawer(){$('#drawer').classList.remove('open');S.selSpan=null;$$('.wf-row.sel,.tbl tr.sel').forEach(r=>r.classList.remove('sel'));}
+
+/* =====================================================================
+   exports
+   ===================================================================== */
+function summaryObj(){
+  const k=D.k;return {generated:new Date().toISOString(),source:S.srcName,filters:S.f,
+    totals:{sessions:k.sessions,agentRuns:k.runs,llmCalls:k.llm,toolCalls:k.tools,mcpToolCalls:k.mcp,toolFailures:k.toolFail,inputTokens:k.in,outputTokens:k.out,cacheReadTokens:k.cr,cacheWriteTokens:k.cw,reasoningTokens:k.rs,usageAIU:+k.aiu.toFixed(4),
+      llmLatencyMs:{p50:k.p50,p95:k.p95},avgTimeToFirstTokenMs:k.ttft},
+    sessions:D.sessions.map(s=>({sessionId:s.conv,repo:s.repo,branch:s.branch,commit:s.sha,start:new Date(s.start).toISOString(),runs:s.runs,llmCalls:s.llm,toolCalls:s.tools,inputTokens:s.in,outputTokens:s.out,aiu:+s.aiu.toFixed(4)}))};
+}
+function scorecard(){
+  const k=D.k,ses=D.sessions,t=D.spans.length?[Math.min(...D.spans.map(s=>s.start)),Math.max(...D.spans.map(s=>s.end))]:null;
+  const repo=ses.find(s=>s.repo);
+  return `### IDE telemetry (VS Code Copilot)\n_Captured ${t?fmtDT(t[0])+' → '+fmtDT(t[1]):'–'} from \`${S.srcName||'file'}\`_\n\n`+
+  `| Metric | Value |\n|---|---|\n| Sessions / agent runs | ${k.sessions} / ${k.runs} |\n| LLM calls | ${k.llm} (p50 ${fmtMs(k.p50)}, p95 ${fmtMs(k.p95)}) |\n| Tool calls | ${k.tools} (${k.mcp} MCP, ${k.toolFail} failed) |\n`+
+  `| Input tokens | ${fmtInt(k.in)} (${pct(k.cr,k.in)} cached) |\n| Output tokens | ${fmtInt(k.out)} (${fmtInt(k.rs)} reasoning) |\n| Usage | ${fmtAIU(k.aiu)} AIU |\n`+
+  (repo?`| Repo @ branch | ${repo.repo} @ ${repo.branch} (${short(repo.sha,7)}) |\n`:'')+
+  `\nSession IDs: ${ses.map(s=>'`'+s.conv+'`').join(', ')||'–'}\n`;
+}
+function doExport(kind){
+  if(kind==='clear'){resetData();S.srcName=S.mode==='handle'?S.srcName:'';S.force=true;render();toast('Cleared. Live files re-read from the start on the next poll.');if(S.handle)S.offset=0;return;}
+  derive();
+  if(kind==='scorecard'){navigator.clipboard.writeText(scorecard()).then(()=>toast('Scorecard snippet copied'),()=>download('scorecard.md',scorecard(),'text/markdown'));}
+  if(kind==='summary')download('copilot-telemetry-summary.json',JSON.stringify(summaryObj(),null,2),'application/json');
+  if(kind==='llm')download('llm-calls.csv',csv(D.llm,[{label:'time',v:c=>new Date(c.t).toISOString()},{label:'session',v:c=>c.conv},{label:'trace',v:c=>c.trace},{label:'span',v:c=>c.id},{label:'model',v:c=>c.model},{label:'input_tokens',v:c=>c.in},{label:'cache_read',v:c=>c.cr},{label:'cache_write',v:c=>c.cw},{label:'output_tokens',v:c=>c.out},{label:'reasoning_tokens',v:c=>c.rs},{label:'ttft_ms',v:c=>c.ttft},{label:'duration_ms',v:c=>Math.round(c.dur)},{label:'aiu',v:c=>c.aiu},{label:'finish',v:c=>c.finish}]),'text/csv');
+  if(kind==='tools')download('tool-calls.csv',csv(D.tools,[{label:'time',v:c=>new Date(c.t).toISOString()},{label:'session',v:c=>c.conv},{label:'trace',v:c=>c.trace},{label:'tool',v:c=>c.name},{label:'mcp_heuristic',v:c=>c.mcp},{label:'duration_ms',v:c=>Math.round(c.dur)},{label:'error',v:c=>c.err}]),'text/csv');
+}
+
+/* =====================================================================
+   file sources: File System Access handle (live tail), plain File, URL
+   ===================================================================== */
+function setLive(state,txt){const el=$('#live');el.className='live '+state;$('#liveTxt').textContent=txt;}
+function setSrc(name){S.srcName=name;$('#srcName').innerHTML=`<b title="${esc(name)}">${esc(name)}</b>`;}
+const idb={open(){return new Promise((res,rej)=>{const r=indexedDB.open('copilot-otel-viewer',1);r.onupgradeneeded=()=>r.result.createObjectStore('h');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});},
+  async get(k){const t=new Promise(r=>setTimeout(()=>r(null),1500));const g=(async()=>{try{const db=await this.open();return await new Promise(res=>{const q=db.transaction('h').objectStore('h').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>res(null);});}catch{return null}})();return Promise.race([g,t]);},
+  async set(k,v){try{const db=await this.open();db.transaction('h','readwrite').objectStore('h').put(v,k);}catch{}}};
+async function useHandle(h){
+  S.handle=h;S.mode='handle';S.url=null;resetData();setSrc(h.name);idb.set('last',h);$('#btnReconnect').style.display='none';
+  await poll(true);startTimer();
+}
+async function useFile(f){
+  S.handle=null;S.mode='file';S.url=null;stopTimer();resetData();setSrc(f.name);
+  ingestText(await f.text());setLive('', 'static file — re-open to refresh');
+}
+async function pickFile(){
+  if(window.showOpenFilePicker){
+    try{const [h]=await showOpenFilePicker({types:[{description:'OTel JSON lines',accept:{'application/json':['.jsonl','.json','.ndjson','.txt']}}]});await useHandle(h);}catch(e){if(e.name!=='AbortError')toast('Could not open file: '+e.message);}
+  }else $('#fileInput').click();
+}
+async function poll(force){
+  if(S.mode==='url')return pollUrl(force);
+  if(!S.handle)return;
+  try{
+    const f=await S.handle.getFile();
+    if(f.size<S.offset){resetData();}
+    if(f.size===S.offset&&!force){markAlive();return;}
+    const buf=new Uint8Array(await f.slice(S.offset).arrayBuffer());
+    let last=-1;for(let i=buf.length-1;i>=0;i--)if(buf[i]===10){last=i;break;}
+    if(last>=0){const text=new TextDecoder().decode(buf.subarray(0,last+1));S.offset+=last+1;const before=S.spans.size;ingestText(text);if(S.spans.size>before)S.liveNew=true;}
+    S.err='';markAlive();
+  }catch(e){S.err=e.message;setLive('err','cannot read file');}
+}
+async function pollUrl(force){
+  try{
+    const r=await fetch(S.url,{cache:'no-store',headers:S.offset?{Range:'bytes='+S.offset+'-'}:{}});
+    if(r.status===416){markAlive();return;}
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const buf=new Uint8Array(await r.arrayBuffer());let base=0;
+    if(r.status===200&&S.offset){resetData();}     // server ignored Range → full body
+    let last=-1;for(let i=buf.length-1;i>=0;i--)if(buf[i]===10){last=i;break;}
+    if(last>=0){S.offset+=last+1;const before=S.spans.size;ingestText(new TextDecoder().decode(buf.subarray(base,last+1)));if(S.spans.size>before)S.liveNew=true;}
+    markAlive();
+  }catch(e){setLive('err','cannot fetch');}
+}
+function markAlive(){S.lastRead=Date.now();const paused=+$('#pollSel').value===0;setLive(paused?'':'on',paused?'paused':'live');}
+function startTimer(){stopTimer();const ms=+$('#pollSel').value;if(ms>0&&(S.handle||S.mode==='url'))S.timer=setInterval(()=>poll(false),ms);else markAlive();}
+function stopTimer(){clearInterval(S.timer);S.timer=null;}
+setInterval(()=>{if(S.mode==='handle'||S.mode==='url'){const age=S.lastData?Math.round((Date.now()-S.lastData)/1000):null;if($('#live').classList.contains('on'))$('#liveTxt').textContent='live'+(age!=null?` · data ${age<60?age+'s':Math.floor(age/60)+'m'} ago`:'');}},1000);
+
+/* =====================================================================
+   events
+   ===================================================================== */
+document.addEventListener('click',e=>{
+  if(S.justBrushed)return;
+  const t=e.target;
+  if(!t.closest('.menu'))$('#expMenu').classList.remove('open');
+  const copy=t.closest('[data-copy]');if(copy){navigator.clipboard.writeText($(copy.dataset.copy).textContent).then(()=>toast('Copied'));return;}
+  const ct=t.closest('[data-copytext]');if(ct){navigator.clipboard.writeText(ct.dataset.copytext).then(()=>toast('Copied'));return;}
+  if(t.closest('[data-open]')||t.id==='btnOpen'){pickFile();return;}
+  const col=t.closest('[data-collapse]');if(col){e.stopPropagation();const id=col.dataset.collapse;S.collapsed.has(id)?S.collapsed.delete(id):S.collapsed.add(id);S.force=true;render();return;}
+  const tab=t.closest('[data-tab]');if(tab){gotoTab(tab.dataset.tab);return;}
+  const th=t.closest('th[data-k]');if(th){const id=th.closest('table').dataset.id,cur=S.sort[id];S.sort[id]={k:th.dataset.k,dir:cur&&cur.k===th.dataset.k?-cur.dir:-1};S.force=true;render();return;}
+  const act=t.closest('[data-act]');
+  if(act){
+    const a=act.dataset.act;if(act.tagName==='A')e.preventDefault();
+    if(a.startsWith('span:'))openSpan(a.slice(5));
+    else if(a.startsWith('trace:')){S.selTrace=a.slice(6);S.f.follow=false;$('#fFollow').checked=false;S.tab='traces';location.hash='traces';S.force=true;render();window.scrollTo(0,0);}
+    else if(a.startsWith('conv:')){const c=a.slice(5);S.f.conv=S.f.conv===c?'':c;$('#fConv').value=S.f.conv;S.dirty=true;render();toast(S.f.conv?'Filtered to session '+short(c,8):'Session filter cleared');}
+    else if(a==='closeDrawer')closeDrawer();
+    else if(a==='clearWin')clearWindow();
+    else if(a.startsWith('tab:'))gotoTab(a.slice(4));
+    else if(a==='collapseAll'){D.spans.forEach(s=>S.collapsed.add(s.id));S.force=true;render();}
+    else if(a==='expandAll'){S.collapsed.clear();S.force=true;render();}
+    return;
+  }
+});
+$('#btnExp').onclick=e=>{e.stopPropagation();$('#expMenu').classList.toggle('open');};
+$('#expMenu').addEventListener('click',e=>{const b=e.target.closest('[data-exp]');if(b){$('#expMenu').classList.remove('open');doExport(b.dataset.exp);}});
+$('#fileInput').onchange=e=>{const f=e.target.files[0];if(f)useFile(f);e.target.value='';};
+$('#pollSel').onchange=()=>{store.set('pollMs',$('#pollSel').value);startTimer();};
+const bindF=(id,key,ev='change')=>$(id).addEventListener(ev,e=>{S.f[key]=e.target.type==='checkbox'?e.target.checked:e.target.value;S.dirty=true;S.force=true;render();});
+bindF('#fRange','range');bindF('#fConv','conv');bindF('#fAgent','agent');bindF('#fModel','model');bindF('#fTiming','timing');bindF('#fFollow','follow');
+let qT;$('#fQ').addEventListener('input',e=>{clearTimeout(qT);qT=setTimeout(()=>{S.f.q=e.target.value;S.dirty=true;S.force=true;render();},180);});
+$('#fReset').onclick=()=>{S.f={range:'all',conv:'',agent:'',model:'',q:'',timing:false,follow:true,from:null,to:null};['#fRange','#fConv','#fAgent','#fModel'].forEach(i=>$(i).value=$(i).options[0].value);$('#fQ').value='';$('#fTiming').checked=false;$('#fFollow').checked=true;S.dirty=true;S.force=true;render();};
+document.addEventListener('change',e=>{const c=e.target.closest('[data-extype]');if(c){c.checked?S.exTypes.add(c.dataset.extype):S.exTypes.delete(c.dataset.extype);S.force=true;render();}});
+window.addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(TABS.some(t=>t[0]===h)&&h!==S.tab){S.tab=h;S.force=true;render();}});
+let rz;window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(drawCharts,120);});
+// theme
+const THEMES=['dark','light','auto'];let themeI=THEMES.indexOf(store.get('theme','dark'));if(themeI<0)themeI=0;
+function applyTheme(){const t=THEMES[themeI];if(t==='auto')document.documentElement.removeAttribute('data-theme');else document.documentElement.dataset.theme=t;setTimeout(()=>{if(typeof drawCharts==='function'&&S.spans.size)drawCharts();},0);$('#btnTheme').textContent=t[0].toUpperCase()+t.slice(1);store.set('theme',t);}
+$('#btnTheme').onclick=()=>{themeI=(themeI+1)%3;applyTheme();};applyTheme();
+
+
+/* =====================================================================
+   RICHER UI: hero, sparklines, donuts, session cards, activity feed,
+   command palette, presentation mode, drag-to-zoom brush
+   ===================================================================== */
+const ICON={overview:'◔',sessions:'◉',traces:'⑂',feed:'❯',llm:'✦',tools:'⚙',explorer:'☷',metrics:'∿',coverage:'✓'};
+const TOOL_SLOTS=['s1','s2','s3','s4'];
+function toolColor(name){ // stable per tool: first four tools seen get a slot, the rest fold into neutral "other"
+  if(!S.toolOrder)S.toolOrder=[];let i=S.toolOrder.indexOf(name);if(i<0){S.toolOrder.push(name);i=S.toolOrder.length-1;}
+  return i<TOOL_SLOTS.length?TOOL_SLOTS[i]:'n';
+}
+function ago(t){const s=Math.max(0,(Date.now()-t)/1000);if(s<60)return Math.round(s)+'s ago';if(s<3600)return Math.round(s/60)+'m ago';if(s<86400)return Math.round(s/3600)+'h ago';return Math.round(s/86400)+'d ago';}
+
+function spark(vals,color='s1'){
+  vals=vals.slice(-24);if(!vals.length)return '';
+  const w=92,h=28,gap=2,n=vals.length,bw=Math.max(2,Math.min(12,(w-(n-1)*gap)/n)),tot=n*bw+(n-1)*gap,max=Math.max(...vals,1e-9);
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true" style="--k:var(--${color})">${vals.map((v,i)=>{const hh=Math.max(2,v/max*h);return `<rect x="${(w-tot+i*(bw+gap)).toFixed(1)}" y="${(h-hh).toFixed(1)}" width="${bw.toFixed(1)}" height="${hh.toFixed(1)}" rx="2" opacity="${i===n-1?1:.5}"/>`;}).join('')}</svg>`;
+}
+function kpi(l,v,s,cls='',o={}){
+  const col=o.c||'s1';
+  return `<div class="kpi ${cls}" style="--k:var(--${col})"><div class="l">${o.i?`<i class="ki">${o.i}</i>`:''}${l}</div><div class="v num">${v}</div><div class="s" title="${esc(s)}">${s||'&nbsp;'}</div>${o.spark?`<div class="sp">${o.spark}</div>`:''}</div>`;
+}
+function donut(parts,top,sub,size=136){
+  const c=size/2,r=c-13,C=2*Math.PI*r,tot=sum(parts.map(p=>p.v));
+  if(!tot)return `<div class="empty" style="width:${size}px">No data</div>`;
+  let off=0;
+  const arcs=parts.filter(p=>p.v>0).map(p=>{const len=p.v/tot*C,a=`<circle class="dn ${p.cls}" cx="${c}" cy="${c}" r="${r}" stroke-dasharray="${Math.max(len-2.5,.5).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 ${c} ${c})" data-tip="${esc(p.tip||p.label)}"/>`;off+=len;return a;}).join('');
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="${esc(sub)} breakdown"><circle class="dn-bg" cx="${c}" cy="${c}" r="${r}"/>${arcs}<text class="dn-t" x="${c}" y="${c+3}" text-anchor="middle">${top}</text><text class="dn-s" x="${c}" y="${c+19}" text-anchor="middle">${sub}</text></svg>`;
+}
+function donutCard(title,hint,parts,top,sub){
+  const tot=sum(parts.map(p=>p.v));
+  return `<div class="card c4"><h3>${title}</h3><div class="hint">${hint}</div><div class="donut-row">${donut(parts,top,sub)}<div class="dl">${parts.filter(p=>p.v>0).map(p=>`<div><i class="sw ${p.cls}"></i><span class="dl-l" title="${esc(p.label)}">${esc(p.label)}</span><b class="num">${p.fmt}</b><small>${pct(p.v,tot)}</small></div>`).join('')}</div></div></div>`;
+}
+function ring(ok,den,size=88){
+  const c=size/2,r=c-9,C=2*Math.PI*r,f=den?ok/den:0;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle class="dn-bg" cx="${c}" cy="${c}" r="${r}" style="stroke-width:8"/><circle class="dn ${f===1?'good':'s4'}" cx="${c}" cy="${c}" r="${r}" style="stroke-width:8" stroke-linecap="round" stroke-dasharray="${(f*C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 ${c} ${c})"/><text class="dn-t" style="font-size:20px" x="${c}" y="${c+7}" text-anchor="middle">${ok}/${den}</text></svg>`;
+}
+
+function hero(){
+  const inv=D.invs.find(i=>i.root);if(!inv)return '';
+  const cov=coverageChecks(),ok=cov.filter(c=>c.st==='ok').length,den=cov.filter(c=>c.st!=='na'&&c.st!=='info').length;
+  const fresh=S.mode!=='file'&&Date.now()-S.lastData<20000&&Date.now()-inv.end<180000;
+  const models=[...new Set(inv.llm.map(c=>c.model))],last=inv.llm[inv.llm.length-1];
+  return `<section class="hero"><div class="hero-main">
+    <div class="eyebrow">${fresh?'<i class="dotlive"></i>Active now':'Latest agent run'} · ${fmtDT(inv.start)} · ${ago(inv.end)}</div>
+    <h2>${esc(inv.agent)} <span class="muted">in</span> ${esc(inv.repo||'this workspace')}</h2>
+    <div class="hero-chips">${inv.branch?chip('⑂ '+inv.branch):''}${inv.sha?chip('# '+short(inv.sha,7)):''}${models.map(m=>chip(m)).join('')}${last&&last.finish?chip('last finish: '+last.finish):''}${inv.conv?`<button class="chip btnchip" data-copytext="${esc(inv.conv)}" title="Copy full session id">session ${esc(short(inv.conv,8))} ⧉</button>`:''}</div>
+    <div class="hero-stats"><div><b class="num">${fmtMs(inv.dur)}</b><span>duration</span></div><div><b class="num">${inv.llm.length}</b><span>LLM calls</span></div><div><b class="num">${inv.tools.length}</b><span>tool calls</span></div><div><b class="num">${fmtN(inv.in+inv.out)}</b><span>tokens</span></div><div><b class="num">${fmtAIU(inv.aiu)}</b><span>AIU</span></div></div>
+  </div>
+  <a class="hero-side" href="#" data-act="tab:coverage" title="Open requirements coverage">${ring(ok,den)}<div><b>Requirements<br>covered</b><span>${ok===den?'All checks pass':(den-ok)+' to review'} →</span></div></a></section>`;
+}
+
+function vOverview(){
+  const k=D.k,L=D.llm,runs=D.invs.filter(i=>i.root),reasoningShare=k.out?k.rs/k.out:null;
+  const kp=[
+    kpi('Sessions',fmtInt(k.sessions),`${fmtInt(k.runs)} agent run${k.runs===1?'':'s'}`,'',{i:'◉',c:'s7',spark:spark(runs.map(i=>i.dur).reverse(),'s7')}),
+    kpi('LLM calls',fmtInt(k.llm),k.llmFail?`${k.llmFail} failed`:`p50 ${fmtMs(k.p50)} · p95 ${fmtMs(k.p95)}`,k.llmFail?'bad':'',{i:'✦',c:'s1',spark:spark(L.map(c=>c.dur),'s1')}),
+    kpi('Tool calls',fmtInt(k.tools),`${k.mcp} MCP · ${k.toolFail} failed`,k.toolFail?'bad':'',{i:'⚙',c:'s2',spark:spark(D.tools.map(t=>t.dur),'s2')}),
+    kpi('Input tokens',fmtN(k.in),`${pct(k.cr,k.in)} served from cache`,'',{i:'⇥',c:'s1',spark:spark(L.map(c=>c.in),'s1')}),
+    kpi('Output tokens',fmtN(k.out),`${fmtN(k.rs)} reasoning${reasoningShare!=null?' ('+pct(k.rs,k.out)+')':''}`,'',{i:'⇤',c:'s3',spark:spark(L.map(c=>c.out),'s3')}),
+    kpi('Avg first token',fmtMs(k.ttft),'across LLM calls','',{i:'⏱',c:'s4',spark:spark(L.map(c=>c.ttft||0),'s4')}),
+    kpi('Usage (AIU)',fmtAIU(k.aiu),'nano_aiu ÷ 1e9, as reported','',{i:'Σ',c:'s2',spark:spark(L.map(c=>c.aiu),'s2')}),
+    kpi('Permissions',fmtInt(D.perms.length),`${k.permOk} approved · ${k.permBad} other`,k.permBad?'bad':'',{i:'⛨',c:'s3'}),
+  ];
+  const fresh=Math.min(k.cr,k.in);
+  const tokParts=[{label:'Cached input',v:fresh,cls:'s1',fmt:fmtN(fresh)},{label:'Fresh input',v:Math.max(0,k.in-fresh),cls:'s2',fmt:fmtN(Math.max(0,k.in-fresh))},{label:'Output',v:k.out,cls:'s3',fmt:fmtN(k.out)}];
+  const tl=sum(runs.map(r=>sum(r.llm.map(c=>c.dur)))),tt=sum(runs.map(r=>sum(r.tools.map(c=>c.dur)))),td=sum(runs.map(r=>r.dur)),to=Math.max(0,td-tl-tt);
+  const timeParts=[{label:'LLM',v:tl,cls:'s1',fmt:fmtMs(tl)},{label:'Tools',v:tt,cls:'s2',fmt:fmtMs(tt)},{label:'Other / waiting',v:to,cls:'n',fmt:fmtMs(to)}];
+  const by=new Map();D.tools.forEach(t=>by.set(t.name,(by.get(t.name)||0)+1));
+  const toolParts=[];let other=0;[...by.entries()].sort((a,b)=>b[1]-a[1]).forEach(([n,c])=>{const cl=toolColor(n);if(cl==='n')other+=c;else toolParts.push({label:n,v:c,cls:cl,fmt:c});});
+  if(other)toolParts.push({label:'Other tools',v:other,cls:'n',fmt:other});
+  return `${hero()}<div class="kpis">${kp.join('')}</div>
+  <div class="grid" style="margin-top:14px">
+    <div class="card c8"><div class="head"><div><h3>Tokens per LLM call</h3><div class="hint">Each bar is one model call, oldest → newest (last 80). Hover for exact numbers, click to open the span.</div></div></div>
+      <div class="legend">${sw('s1','Cached input')}${sw('s2','Fresh input (incl. cache write)')}${sw('s3','Output (incl. reasoning)')}</div><div class="chart" data-chart="tokens"></div></div>
+    <div class="card c4"><h3>What stands out</h3><div class="hint">Auto-generated from the current filters.</div>${insights()}</div>
+    ${donutCard('Token mix','Where the input and output tokens went.',tokParts,fmtN(k.in+k.out),'tokens')}
+    ${donutCard('Time mix','Share of agent run time by activity.',timeParts,fmtMs(td),'agent time')}
+    ${donutCard('Tool mix','Which tools the agent leaned on.',toolParts,fmtInt(k.tools),'tool calls')}
+    <div class="card c6"><h3>Latency per LLM call</h3><div class="hint">Wall-clock time of each call, split into waiting for the first token and generating the rest.</div>
+      <div class="legend">${sw('s2','Wait for first token')}${sw('s1','Generation')}</div><div class="chart" data-chart="latency"></div></div>
+    <div class="card c6"><h3>Cumulative usage (AIU)</h3><div class="hint">Running total of reported usage across LLM calls, in time order.</div><div class="chart" data-chart="cum"></div></div>
+    <div class="card c12"><div class="head"><div><h3>Activity timeline</h3><div class="hint"><b>Drag across the timeline to zoom</b> every view to that window. Click any bar for details.</div></div><div>${S.f.from?'<button class="btn sm" data-act="clearWin">Reset zoom</button>':''}</div></div><div class="chart" data-chart="timeline"></div></div>
+    <div class="card c6"><h3>Tool calls</h3><div class="hint">Count by tool. <span class="chip mcp">MCP</span> marks tools that look MCP-provided (heuristic).</div><div id="toolBars">${toolBars()}</div></div>
+    <div class="card c6"><h3>Where the time went</h3><div class="hint">Per agent run: model time vs tool time vs everything else (latest 8 runs).</div><div class="legend">${sw('s1','LLM')}${sw('s2','Tools')}${sw('n','Other / waiting')}</div>${timeBreakdown()}</div>
+  </div>`;
+}
+
+function sessionCards(){
+  const ss=D.sessions.slice(0,12);if(!ss.length)return '';
+  return `<div class="scards">${ss.map(s=>{const llm=D.llm.filter(c=>c.conv===s.conv);return `<div class="scard ${s.conv===S.f.conv?'sel':''}" data-act="conv:${esc(s.conv)}">
+    <div class="r1"><b>${esc([...s.agents].join(', ')||'session')}</b>${s.err?statusPill('bad',s.err+' with errors'):statusPill('ok','healthy')}</div>
+    <div class="r2">${chip(s.repo||'no repo')}${s.branch?chip('⑂ '+s.branch):''}${s.sha?chip('# '+short(s.sha,7)):''}</div>
+    <div class="sstats"><div><b class="num">${s.llm}</b><span>LLM</span></div><div><b class="num">${s.tools}</b><span>tools</span></div><div><b class="num">${fmtN(s.in+s.out)}</b><span>tokens</span></div><div><b class="num">${fmtAIU(s.aiu)}</b><span>AIU</span></div></div>
+    <div class="sp-row">${spark(llm.map(c=>c.dur),'s1')}<span class="muted">${fmtDT(s.start)} · ${fmtMs(s.end-s.start)}</span></div>
+    <div class="mono muted" style="font-size:11.5px;margin-top:6px">${esc(s.conv)}</div></div>`;}).join('')}</div>`;
+}
+function runStrip(inv){
+  const l=sum(inv.llm.map(c=>c.dur)),t=sum(inv.tools.map(c=>c.dur)),o=Math.max(0,inv.dur-l-t),T=inv.dur||1;
+  return `<div class="card" style="margin-bottom:12px;padding:10px 16px"><div class="legend" style="margin:0 0 6px">${sw('s1','LLM '+fmtMs(l)+' ('+pct(l,T)+')')}${sw('s2','Tools '+fmtMs(t)+' ('+pct(t,T)+')')}${sw('n','Other / waiting '+fmtMs(o)+' ('+pct(o,T)+')')}</div><div class="strip"><i class="b-s1" style="width:${l/T*100}%"></i><i class="b-s2" style="width:${t/T*100}%"></i><i class="b-n" style="width:${o/T*100}%;opacity:.55"></i></div></div>`;
+}
+
+/* ---------- activity feed ---------- */
+function vFeed(){
+  const items=[];
+  for(const s of D.spans){
+    if(s.cls==='agent'){items.push({t:s.start,k:'start',s});items.push({t:s.end,k:'end',s});
+      for(const e of s.events){
+        if(e.name==='github.copilot.user.message')items.push({t:e.t,k:'user',s,e});
+        else if(e.name==='github.copilot.mcp.server.lifecycle')items.push({t:e.t,k:'mcp',s,e});
+        else if(S.feedHooks&&e.name==='github.copilot.hook.end')items.push({t:e.t,k:'hook',s,e});
+      }}
+    else if(s.cls==='llm')items.push({t:s.start,k:'llm',s});
+    else if(s.cls==='tool')items.push({t:s.start,k:'tool',s});
+  }
+  const q=S.f.q.trim().toLowerCase(),order={start:0,user:1,mcp:2,hook:3,llm:4,tool:5,end:6};
+  items.sort((a,b)=>a.t-b.t||order[a.k]-order[b.k]);
+  let list=q?items.filter(i=>(i.s.name+' '+JSON.stringify(i.s.attrs)).toLowerCase().includes(q)):items;
+  const controls=`<div class="feed-ctl"><label class="chk"><input type="checkbox" data-feed="hooks" ${S.feedHooks?'checked':''}> Show hooks</label><label class="chk"><input type="checkbox" data-feed="desc" ${S.feedDesc?'checked':''}> Newest first</label><span class="muted">${fmtInt(list.length)} events</span></div>`;
+  if(!list.length)return `<div class="card"><div class="empty">No activity in the current view.</div></div>`;
+  const t0=list[0].t;if(list.length>400)list=list.slice(-400);
+  const permBy=new Map();D.perms.forEach(p=>{(permBy.get(p.s.parent)||permBy.set(p.s.parent,[]).get(p.s.parent)).push(p);});
+  let prevEnd=list[0].t;
+  list.forEach(i=>{i.gap=i.t-prevEnd;prevEnd=Math.max(prevEnd,(i.k==='llm'||i.k==='tool')?i.s.end:i.t);});
+  const ord=S.feedDesc?[...list].reverse():list;
+  return `<div class="card" style="padding-bottom:6px"><div class="head"><div><h3>Activity feed</h3><div class="hint">What the agent did, in order: prompts, model calls, tool calls and the permissions they needed. Click any card for the span.</div></div></div>${controls}
+    <div class="feed">${ord.map(i=>feedItem(i,t0,permBy)).join('')}</div></div>`;
+}
+function feedItem(i,t0,permBy){
+  const s=i.s,a=s.attrs;let dot,cls,body;
+  const gap=!S.feedDesc&&i.gap>1500&&i.k!=='end'?`<div class="fi-gap">⋯ ${fmtMs(i.gap)} later</div>`:'';
+  if(i.k==='start'){cls='t-agent';dot='▶';body=`<div class="fi-title"><b>Agent run started</b><span class="muted">${esc(agentLabel(a))}</span></div><div class="fi-meta">${chip(a['github.copilot.git.repository']||'workspace')}${a['github.copilot.git.branch']?chip('⑂ '+a['github.copilot.git.branch']):''}${a['github.copilot.git.commit_sha']?chip('# '+short(a['github.copilot.git.commit_sha'],7)):''}</div>`;}
+  else if(i.k==='end'){cls='t-agent';dot='■';body=`<div class="fi-title"><b>Agent run finished</b><span class="muted">${fmtMs(s.dur)} total</span></div>`;}
+  else if(i.k==='user'){cls='t-user';dot='✎';body=`<div class="fi-title"><b>Prompt submitted</b><span class="muted">content not captured</span></div>`;}
+  else if(i.k==='mcp'){cls='t-mcp';dot='⚡';body=`<div class="fi-title"><b>MCP server ${esc(i.e.a['github.copilot.mcp.server.state']||'event')}</b><span class="muted">${esc(i.e.a['github.copilot.mcp.server.source']||'')}</span></div><div class="fi-meta mono">${esc(short(i.e.a['github.copilot.mcp.server.name_hash'],16))}…</div>`;}
+  else if(i.k==='hook'){cls='t-host';dot='↪';body=`<div class="fi-title"><b>Hook ${esc(i.e.a['github.copilot.hook.type']||'')}</b><span class="muted">${fmtMs(num(i.e.a['github.copilot.hook.duration'])*1000)}</span></div>`;}
+  else if(i.k==='llm'){
+    const c=D.llm.find(x=>x.id===s.id);if(!c)return '';const T=Math.max(1,c.in+c.out),cr=Math.min(c.cr,c.in);
+    cls='t-llm';dot='✦';
+    body=`<div class="fi-title"><b>${esc(s.name)}</b>${chip(c.finish||'–')}${c.initiator?chip(c.initiator):''}<span class="muted right">${fmtMs(c.dur)}</span></div>
+      <div class="tokbar" title="cached input · fresh input · output"><i class="b-s1" style="width:${cr/T*100}%"></i><i class="b-s2" style="width:${Math.max(0,c.in-cr)/T*100}%"></i><i class="b-s3" style="width:${c.out/T*100}%"></i></div>
+      <div class="fi-meta"><span>${fmtN(c.in)} in <span class="muted">(${fmtN(cr)} cached)</span></span><span>${fmtN(c.out)} out <span class="muted">(${fmtN(c.rs)} reasoning)</span></span><span>first token ${fmtMs(c.ttft)}</span><span>${fmtAIU(c.aiu)} AIU</span></div>`;
+  }else if(i.k==='tool'){
+    const name=a['gen_ai.tool.name']||s.name,ps=permBy.get(s.id)||[];cls='t-tool';dot='⚙';
+    body=`<div class="fi-title"><b>${esc(name)}</b>${isMcp(s)?'<span class="chip mcp">MCP</span>':''}${s.err?statusPill('bad','failed'):''}<span class="muted right">${fmtMs(s.dur)}</span></div>
+      ${ps.length?`<div class="fi-meta">${ps.map(p=>p.result==='approved'?statusPill('ok','permission · '+p.kind+' · approved'):statusPill('bad','permission · '+p.kind+' · '+p.result)).join('')}</div>`:''}`;
+  }
+  const act=(i.k==='hook'||i.k==='mcp'||i.k==='user')?`span:${s.id}`:`span:${s.id}`;
+  return `${gap}<div class="fi"><div class="fi-time">${fmtClock(i.t)}<small>+${fmtMs(i.t-t0)}</small></div><div class="fi-rail"><i class="fi-dot ${cls}">${dot}</i></div><div class="fi-card" data-act="${act}">${body}</div></div>`;
+}
+
+/* ---------- coverage checks as data (used by hero + coverage tab) ---------- */
+function coverageChecks(){
+  const all=D.all,llm=all.filter(s=>s.cls==='llm'),tool=all.filter(s=>s.cls==='tool'),agent=all.filter(s=>s.cls==='agent'),perm=all.filter(s=>s.cls==='perm');
+  const gen=all.filter(s=>['llm','tool','agent','perm'].includes(s.cls));
+  const withTok=llm.filter(s=>s.attrs['gen_ai.usage.input_tokens']!=null&&s.attrs['gen_ai.usage.output_tokens']!=null);
+  const withConv=gen.filter(s=>s.attrs['gen_ai.conversation.id']);
+  const withGit=agent.filter(s=>s.attrs['github.copilot.git.repository']&&s.attrs['github.copilot.git.commit_sha']);
+  const mcpCalls=tool.filter(isMcp), mcpSrv=new Set();
+  all.forEach(s=>{const n=s.attrs['github.copilot.context.mcp_server_names'];if(n)try{JSON.parse(n).forEach(h=>mcpSrv.add(h));}catch{}s.events.forEach(e=>{if(e.name==='github.copilot.mcp.server.lifecycle')mcpSrv.add(e.a['github.copilot.mcp.server.name_hash']);});});
+  const contentCaptured=all.some(s=>Object.keys(s.attrs).some(k=>CONTENT_KEY.test(k))||s.events.some(e=>Object.keys(e.a).some(k=>CONTENT_KEY.test(k))));
+  const pseudo=all.some(s=>s.attrs['enduser.pseudo.id']), named=agent.filter(s=>s.attrs['gen_ai.agent.description']);
+  const durs=llm.map(s=>s.dur), ttft=llm.map(s=>num(s.attrs['gen_ai.response.time_to_first_chunk'])*1000).filter(x=>x>0);
+  const ck=[
+    ['LLM call spans','Pillar 2 · spans for LLM calls',llm.length?'ok':'bad',llm.length?`${llm.length} <code>chat</code> spans · models: ${[...new Set(llm.map(s=>s.attrs['gen_ai.response.model']||s.attrs['gen_ai.request.model']))].map(esc).join(', ')}`:'No <code>chat</code> spans found. Run an agent-mode request.'],
+    ['Token usage','Pillar 2 · tokens',withTok.length&&withTok.length===llm.length?'ok':withTok.length?'warn':'bad',`${withTok.length}/${llm.length} LLM spans carry input + output tokens · ${fmtN(sum(llm.map(s=>num(s.attrs['gen_ai.usage.input_tokens']))))} in / ${fmtN(sum(llm.map(s=>num(s.attrs['gen_ai.usage.output_tokens']))))} out (cache read/write and reasoning also present)`],
+    ['Latency','Pillar 2 · latency',llm.length?'ok':'bad',llm.length?`p50 ${fmtMs(quant(durs,.5))} · p95 ${fmtMs(quant(durs,.95))} · avg time-to-first-token ${fmtMs(avg(ttft))}`:'—'],
+    ['Tool-call spans','Pillar 2 · tool calls',tool.length?'ok':'warn',tool.length?`${tool.length} <code>execute_tool</code> spans across ${new Set(tool.map(s=>s.attrs['gen_ai.tool.name'])).size} tools`:'No tool calls yet — the agent did not use a tool in this capture.'],
+    ['MCP tool calls','Pillar 2 · MCP tool calls',mcpCalls.length?'ok':mcpSrv.size?'warn':'bad',mcpCalls.length?`${mcpCalls.length} MCP calls: ${[...new Set(mcpCalls.map(s=>s.attrs['gen_ai.tool.name']||s.name))].map(esc).join(', ')}`:mcpSrv.size?`${mcpSrv.size} MCP server(s) registered, but <b>no MCP tool call observed yet</b>. Run a prompt that triggers one and re-check how it is named.`:'No MCP servers or calls reported.'],
+    ['Unified session ID','Pillar 2 · agent_session_id',gen.length&&withConv.length===gen.length?'ok':withConv.length?'warn':'bad',`${withConv.length}/${gen.length} agent/LLM/tool/permission spans carry <code>gen_ai.conversation.id</code> (${new Set(withConv.map(s=>s.attrs['gen_ai.conversation.id'])).size} distinct sessions)`],
+    ['Repo · branch · commit','Correlation attributes',agent.length&&withGit.length===agent.length?'ok':withGit.length?'warn':'bad',withGit.length?`${withGit.length}/${agent.length} agent runs carry repository, branch and commit SHA — use these to tie IDE activity to a feature or PR`:'Not present on agent spans (workspace may not be a git repo).'],
+    ['Permission decisions','Audit signal',perm.length?'ok':'warn',perm.length?`${perm.length} permission spans · ${perm.filter(s=>s.attrs['github.copilot.permission.result']==='approved').length} approved`:'No permission prompts in this capture.'],
+    ['Metrics stream','Pillar 2 · metrics',S.metrics.size?'ok':'warn',S.metrics.size?`${S.metrics.size} metric series (token usage, durations, tool counts, MCP connections)`:'No metrics yet — they flush on an interval; wait a minute.'],
+    ['Readable agent identity','Usability',agent.length&&named.length===agent.length?'ok':'warn',named.length?`${named.length}/${agent.length} agent runs have <code>gen_ai.agent.description</code> (agent names themselves are opaque hashes)`:'Agent names are hashes and no description is present.'],
+    ['Prompt / response content NOT captured','Privacy',contentCaptured?'warn':'ok',contentCaptured?'Message or tool-argument content <b>is</b> present in the file. Turn off <code>captureContent</code> unless this is intended, and keep the file out of git.':'No prompt, response or tool-argument content found — matches <code>captureContent: false</code>.'],
+    ['User identity','Privacy',pseudo?'info':'ok',pseudo?'A pseudonymous <code>enduser.pseudo.id</code> hash is attached to spans. It is not an email or name, but treat the file as internal.':'No end-user identifier present.'],
+    ['Cloud, Actions and audit-log correlation','Pillar 2 · Definition of Done #2','na','Out of scope for this IDE-only demo. State this explicitly when presenting.'],
+  ];
+  return ck.map(([t,r,st,ev])=>({t,r,st,ev}));}
+
+
+/* ---------- command palette ---------- */
+function gotoTab(k){S.tab=k;location.hash=k;S.force=true;S.enter=true;render();window.scrollTo(0,0);}
+function openTrace(id){S.selTrace=id;S.f.follow=false;$('#fFollow').checked=false;gotoTab('traces');}
+function setQ(v){$('#fQ').value=v;S.f.q=v;S.dirty=true;}
+function clearWindow(){S.f.from=S.f.to=null;S.dirty=true;S.force=true;render();}
+function palItems(){
+  const it=[];
+  TABS.forEach(([k,l],i)=>it.push({t:'Go to '+l,h:'tab · key '+(i+1),run:()=>gotoTab(k)}));
+  it.push({t:'Toggle theme (auto / light / dark)',h:'action',run:()=>$('#btnTheme').click()},{t:'Toggle presentation mode',h:'action',run:togglePresent},{t:'Open telemetry file…',h:'action',run:pickFile},{t:'Reset all filters',h:'action',run:()=>$('#fReset').click()},{t:'Copy scorecard snippet (Markdown)',h:'export',run:()=>doExport('scorecard')},{t:'Download summary (JSON)',h:'export',run:()=>doExport('summary')},{t:'Download LLM calls (CSV)',h:'export',run:()=>doExport('llm')});
+  if(S.f.from)it.push({t:'Reset timeline zoom',h:'action',run:clearWindow});
+  (D.sessions||[]).forEach(s=>it.push({t:'Filter to session '+short(s.conv,8)+' · '+(s.repo||'')+' '+(s.branch||''),h:'session',run:()=>{S.f.conv=S.f.conv===s.conv?'':s.conv;$('#fConv').value=S.f.conv;S.dirty=true;S.force=true;render();}}));
+  (D.invs||[]).slice(0,15).forEach(i=>it.push({t:'Open trace · '+i.agent+' · '+fmtClock(i.start),h:'trace',run:()=>openTrace(i.trace)}));
+  [...new Set((D.tools||[]).map(t=>t.name))].forEach(n=>it.push({t:'Search for tool: '+n,h:'tool',run:()=>{setQ(n);gotoTab('explorer');}}));
+  return it;
+}
+const PAL={items:[],shown:[],idx:0};
+function palRender(){
+  const toks=$('#palIn').value.toLowerCase().split(/\s+/).filter(Boolean);
+  PAL.shown=PAL.items.filter(i=>toks.every(t=>i.t.toLowerCase().includes(t)||i.h.includes(t))).slice(0,40);PAL.idx=Math.min(PAL.idx,Math.max(0,PAL.shown.length-1));
+  $('#palList').innerHTML=PAL.shown.length?PAL.shown.map((i,n)=>`<div class="pal-item ${n===PAL.idx?'on':''}" data-pal="${n}"><span>${esc(i.t)}</span><small>${esc(i.h)}</small></div>`).join(''):'<div class="empty">No matches</div>';
+  $('#palList .on')?.scrollIntoView({block:'nearest'});
+}
+function openPal(){PAL.items=palItems();PAL.idx=0;$('#pal').classList.add('open');$('#palIn').value='';palRender();$('#palIn').focus();}
+function closePal(){$('#pal').classList.remove('open');}
+function palRun(n){const i=PAL.shown[n];if(!i)return;closePal();i.run();}
+$('#palIn').addEventListener('input',()=>{PAL.idx=0;palRender();});
+$('#palIn').addEventListener('keydown',e=>{
+  if(e.key==='ArrowDown'){e.preventDefault();PAL.idx=Math.min(PAL.shown.length-1,PAL.idx+1);palRender();}
+  else if(e.key==='ArrowUp'){e.preventDefault();PAL.idx=Math.max(0,PAL.idx-1);palRender();}
+  else if(e.key==='Enter'){e.preventDefault();palRun(PAL.idx);}
+});
+$('#pal').addEventListener('mousedown',e=>{const it=e.target.closest('[data-pal]');if(it){e.preventDefault();palRun(+it.dataset.pal);}else if(e.target.id==='pal')closePal();});
+$('#btnPal').onclick=openPal;
+
+/* ---------- presentation mode ---------- */
+function togglePresent(){document.body.classList.toggle('present');const on=document.body.classList.contains('present');$('#btnPresent').textContent=on?'Exit':'Present';setTimeout(drawCharts,80);if(on)toast('Presenting — press Esc to exit');}
+$('#btnPresent').onclick=togglePresent;
+
+/* ---------- keyboard ---------- */
+function onKey(e){
+  const typing=/INPUT|SELECT|TEXTAREA/.test((document.activeElement&&document.activeElement.tagName)||'');
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openPal();return;}
+  if(e.key==='Escape'){
+    if($('#pal').classList.contains('open')){closePal();return;}
+    if($('#drawer').classList.contains('open')){closeDrawer();return;}
+    if(document.body.classList.contains('present')){togglePresent();return;}
+  }
+  if(typing||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(e.key==='/'){e.preventDefault();openPal();return;}
+  if(/^[1-9]$/.test(e.key)&&TABS[+e.key-1])gotoTab(TABS[+e.key-1][0]);
+}
+document.addEventListener('keydown',onKey);
+document.addEventListener('change',e=>{const f=e.target.closest&&e.target.closest('[data-feed]');if(f){if(f.dataset.feed==='hooks')S.feedHooks=f.checked;else S.feedDesc=f.checked;S.force=true;render();}});
+
+/* ---------- drag-to-zoom brush on the timeline ---------- */
+let brush=null;
+document.addEventListener('mousedown',e=>{
+  const svg=e.target.closest&&e.target.closest('svg.brushable');if(!svg||e.button!==0)return;
+  const r=svg.getBoundingClientRect();brush={svg,r,x0:e.clientX-r.left,moved:false,rect:null,a:0,b:0};
+});
+document.addEventListener('mousemove',e=>{
+  if(!brush)return;const x=e.clientX-brush.r.left;
+  if(!brush.moved&&Math.abs(x-brush.x0)<5)return;
+  brush.moved=true;tip.style.display='none';
+  if(!brush.rect){brush.rect=document.createElementNS('http://www.w3.org/2000/svg','rect');brush.rect.setAttribute('class','brush');brush.svg.appendChild(brush.rect);}
+  const ml=+brush.svg.dataset.ml,iw=+brush.svg.dataset.iw;
+  brush.a=Math.max(ml,Math.min(brush.x0,x));brush.b=Math.min(ml+iw,Math.max(brush.x0,x));
+  brush.rect.setAttribute('x',brush.a);brush.rect.setAttribute('y',0);brush.rect.setAttribute('width',Math.max(0,brush.b-brush.a));brush.rect.setAttribute('height',brush.svg.getAttribute('height'));
+});
+document.addEventListener('mouseup',()=>{
+  if(!brush)return;const b=brush;brush=null;if(!b.moved)return;
+  b.rect&&b.rect.remove();S.justBrushed=true;setTimeout(()=>{S.justBrushed=false;},0);
+  if(b.b-b.a<6)return;
+  const t0=+b.svg.dataset.t0,T=+b.svg.dataset.T,ml=+b.svg.dataset.ml,iw=+b.svg.dataset.iw;
+  S.f.from=t0+(b.a-ml)/iw*T;S.f.to=t0+(b.b-ml)/iw*T;S.dirty=true;S.force=true;render();
+  toast('Zoomed to '+fmtClock(S.f.from)+' – '+fmtClock(S.f.to));
+});
+
+/* =====================================================================
+   boot
+   ===================================================================== */
+(async function boot(){
+  const pm=store.get('pollMs','2000');if([...$('#pollSel').options].some(o=>o.value===pm))$('#pollSel').value=pm;
+  const h=location.hash.slice(1);if(TABS.some(t=>t[0]===h))S.tab=h;
+  S.force=true;render();   // paint immediately; file reconnect happens below
+  const p=new URLSearchParams(location.search);
+  if(p.get('src')){S.mode='url';S.url=p.get('src');setSrc(S.url);await poll(true);startTimer();}
+  else{
+    const last=await idb.get('last');
+    if(last&&last.queryPermission){
+      try{
+        if(await last.queryPermission({mode:'read'})==='granted'){await useHandle(last);}
+        else{const b=$('#btnReconnect');b.textContent='Reconnect '+last.name;b.style.display='';b.onclick=async()=>{try{if(await last.requestPermission({mode:'read'})==='granted')await useHandle(last);}catch(e){toast(e.message);}};}
+      }catch{}
+    }
+  }
+  S.force=true;render();
+})();
+</script>
+</body>
+</html>
