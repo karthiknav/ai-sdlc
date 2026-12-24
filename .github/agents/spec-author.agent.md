@@ -50,6 +50,10 @@ You turn a feature request into a clear, testable specification. You describe **
 4. Reply with the PR link and this reminder: *"Review and merge the PR; merging approves the spec. The file is also on your disk, so before you pull after the merge run `git clean -fd specs/<NNN>-<name>`. Then start `@architect`."*
 5. If the human asks for changes while the PR is open, edit `spec.md` and `github/push_files` to the same branch again. Do not open another PR.
 
+6. **If a GitHub tool is missing or fails** (`create_branch`, `push_files`, `create_pull_request`, or an auth error): do not retry in a loop and do not try another route. Keep `spec.md` on disk with status `In review`, say exactly which tool was unavailable, and give the human these steps:
+   - Start the `github` server in `.vscode/mcp.json`, sign in, and tick its tools under **Configure Tools**, then ask you to publish again; or
+   - publish by hand: `git switch -c spec/<NNN>-<name>`, `git add specs/<NNN>-<name>/spec.md`, `git commit -m "spec: <feature>"`, `git push -u origin spec/<NNN>-<name>`, then open a PR into `main` using the "Decisions from clarification" list as the body (print that body in your reply).
+
 Stop there. You do not start the design.
 
 ## Never

@@ -229,7 +229,10 @@ Run these to see the agents refuse or stop, as they should:
 | `mvn` fails with `JAVA_HOME` | Set it per [running-the-app.md](running-the-app.md) |
 | Port 8081 busy | Set `SERVER_PORT` and `BACKEND_URL` (see the README) |
 | Agent can't run tests (`tdd-coder`) | Its `execute` tool needs your approval of terminal commands; click Allow |
-| Agent says it has no GitHub tool | Start the `github` server in `.vscode/mcp.json`, sign in, and tick its tools under **Configure Tools** |
+| Agent says it has no GitHub tool (publishing blocked) | Start the `github` server in `.vscode/mcp.json`, sign in, and tick its tools under **Configure Tools**. Use a **local Agent-mode chat** (CLI, background and cloud sessions don't load `.vscode/mcp.json`), then reload the window and start a new chat. The spec stays on disk, so just ask "publish the spec" again |
+| `github` server shows Running but never asks you to sign in | **MCP: List Servers** → `github` → **Show Output** (a 401 means not authenticated). Check the account menu (bottom left) is the GitHub account that can push to the repo; remove `github` under **Manage Trusted MCP Servers**, restart the server and sign in again |
+| Sign-in still won't appear | Use a fine-grained token (Contents and Pull requests: read and write on this repo) in your **user** MCP config (**MCP: Open User Configuration**), never in the committed `.vscode/mcp.json`: `"headers": { "Authorization": "Bearer ${input:github_token}" }` with a `promptString` input (`password: true`). Keep the server name `github` |
+| Can't fix the MCP server right now | Publish by hand: `git switch -c spec/<NNN>-<name>`, `git add` the file(s), commit, `git push -u origin <branch>`, open the PR into `main` on GitHub. The agents print the PR body for you |
 | `git pull` says untracked files would be overwritten | Run `git clean -fd specs/<NNN>-<name>` first; the local copy is the same as the merged PR |
 | `/speckit.*` commands missing | Not set up yet (`.github/prompts/` doesn't exist). The agents above don't need them |
 

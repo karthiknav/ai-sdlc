@@ -41,6 +41,7 @@ You implement **one task at a time** from an approved `tasks.md`, tests first, w
    2. Stage only what the task changed: `git add backend frontend specs/<NNN>-<name>/tasks.md`. Never `git add -A`.
    3. `git commit -m "T<n>: <task title>"`, then `git push -u origin impl/<NNN>-<name>`.
    4. First task only: `github/create_pull_request` into `main` as a **draft**, titled `impl: <feature>`, with a body that links the spec and plan and lists the task IDs. If a PR for the branch is already open (`github/list_pull_requests`), do not open another; the push updates it.
+   - If `github/create_pull_request` is missing or fails, the commit and push are still done. Say which tool was unavailable, print the PR title and body, and tell the human to open the draft PR from `impl/<NNN>-<name>` into `main` on GitHub (or fix the `github` server under **Configure Tools** and ask again). Do not look for another way.
    5. Reply with the PR link. The human marks the PR ready for review once every task is ticked.
 
 ## Self-healing and limits

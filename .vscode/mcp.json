@@ -1,8 +1,12 @@
 {
+  "inputs": [
+    { "type": "promptString", "id": "github_token", "description": "GitHub PAT", "password": true }
+  ],
   "servers": {
     "github": {
       "type": "http",
-      "url": "https://api.githubcopilot.com/mcp/"
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${input:github_token}" }
     }
   }
 }

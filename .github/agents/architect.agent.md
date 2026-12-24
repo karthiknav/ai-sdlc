@@ -51,6 +51,10 @@ You turn an **approved** spec into a design and a task list that another agent c
 3. Reply with the PR link and this reminder: *"Review and merge the PR; merging approves the design. The files are also on your disk, so before you pull after the merge run `git clean -fd specs/<NNN>-<name>`. Then start `@tdd-coder`."*
 4. If the human asks for changes while the PR is open, edit the files and `github/push_files` to the same branch again.
 
+5. **If a GitHub tool is missing or fails** (`create_branch`, `push_files`, `create_pull_request`, or an auth error): do not retry in a loop and do not try another route. Keep the files on disk with status `In review`, say exactly which tool was unavailable, and give the human these steps:
+   - Start the `github` server in `.vscode/mcp.json`, sign in, and tick its tools under **Configure Tools**, then ask you to publish again; or
+   - publish by hand: `git switch -c design/<NNN>-<name>`, `git add specs/<NNN>-<name>/plan.md specs/<NNN>-<name>/tasks.md`, `git commit -m "design: <feature>"`, `git push -u origin design/<NNN>-<name>`, then open a PR into `main` (print the PR body in your reply).
+
 Stop there. Do not start implementation.
 
 ## Never
