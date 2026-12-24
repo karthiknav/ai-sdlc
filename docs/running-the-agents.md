@@ -3,13 +3,13 @@
 This walks you through the whole spec-driven flow once, in VS Code, using a small demo feature: **Account notes**. You play the human at each gate. The agents do the writing.
 
 ```text
-You ──▶ @spec-author ──▶ [Gate 1: you answer questions, approve spec]
-    ──▶ @architect   ──▶ [Gate 2: you review plan, approve]
-    ──▶ @tdd-coder   ──▶ (one task at a time, tests first)
-    ──▶ @security-auditor ──▶ [Gate 3: you review and accept]
+You ──▶ @spec-author ──▶ you answer questions in chat ──▶ agent opens Spec PR ──▶ [Gate 1: you merge]
+    ──▶ @architect   ──▶ agent opens Design PR                              ──▶ [Gate 2: you merge]
+    ──▶ @tdd-coder   ──▶ (one task at a time, tests first) commits + draft PR
+    ──▶ @security-auditor ──▶ [Gate 3: you review the PR and merge]
 ```
 
-Time: about 30–45 minutes. Everything is local; nothing is pushed.
+Time: about 30–45 minutes. **Merged to `main` means approved.** The agents create their own branches and PRs through the GitHub MCP server; you answer questions and merge. Nobody edits a status line by hand.
 
 ## 0. Before you start
 
@@ -19,15 +19,9 @@ Time: about 30–45 minutes. Everything is local; nothing is pushed.
 | Workspace root is `ai-sdlc` | File → Open Folder → `c:\Documents\Code\github\ai-sdlc` |
 | JDK 17+, Maven, Node 20+ | `java -version`, `mvn -v`, `node -v` (see [running-the-app.md](running-the-app.md) for `JAVA_HOME`) |
 | Baseline is green | `cd backend; mvn test` then `cd ../frontend; npm install; npm run lint; npm run typecheck; npm test; npm run build` |
-| Clean starting point | `git status`: the repo currently has **no commits**, so make one first (see below) |
-
-**Make a baseline commit** so you can see exactly what each agent changed, and undo it if you want:
-
-```powershell
-git add -A
-git commit -m "Baseline: bank app, agents, constitution"
-git switch -c feature/002-account-notes
-```
+| Clean starting point | `git status` is clean and the changes in this walkthrough (agents, `.vscode/mcp.json`, `CODEOWNERS`) are **merged to `main` on GitHub**, because the agents branch from `main` |
+| GitHub MCP signed in | Open `.vscode/mcp.json`, click **Start** above the `github` server, and sign in in the browser. Then in Copilot Chat → **Configure Tools**, check that `github/create_branch`, `github/push_files` and `github/create_pull_request` are listed |
+| Merge protection (recommended) | GitHub → Settings → Rules → a ruleset on `main` that requires a pull request and **Require review from Code Owners**, so `.github/`, `.specify/` and `harness/` need your review |
 
 If the baseline tests fail, fix that first. The agents assume a green start.
 
@@ -64,7 +58,7 @@ Why this one: it is a small, self-contained slice (one backend package, one fron
    ```
 
 3. **What should happen**
-   - It creates `specs/002-account-notes/spec.md` (the next free number after `001-banking-platform-v2`), status `Draft`.
+   - It creates `specs/002-account-notes/spec.md` on disk (the next free number after `001-banking-platform-v2`), status `Draft`. Nothing goes to GitHub yet.
    - Scenarios are Given/When/Then with IDs `AC-1`, `AC-2`, ...
    - It leaves `[NEEDS CLARIFICATION: ...]` markers instead of guessing. Expect questions such as: maximum note length, maximum notes per account, whether closed or frozen accounts may get notes, whether notes can be edited, the order they are shown in.
    - It creates no other file.
@@ -84,27 +78,33 @@ Why this one: it is a small, self-contained slice (one backend package, one fron
    No editing, only add and delete. Newest first.
    ```
 
-6. The agent updates the spec and removes the resolved markers. Open `spec.md` and check:
-   - no `[NEEDS CLARIFICATION` text is left (`Select-String -Path specs\002-account-notes\spec.md -Pattern "NEEDS CLARIFICATION"` returns nothing);
+6. The agent updates the spec and removes the resolved markers. While any marker is left it keeps asking and touches nothing on GitHub. When none is left it **publishes**: creates branch `spec/002-account-notes`, pushes `spec.md`, and opens a PR into `main` whose body lists your answers. It replies with the PR link.
+7. **Approve it:** review the PR on GitHub and check:
+   - no `[NEEDS CLARIFICATION` text is left in `spec.md`;
    - every business-rule failure has an HTTP status and an UPPER_SNAKE_CASE code (for example `NOTE_LIMIT_REACHED`, `ACCOUNT_CLOSED`);
-   - nothing names a class, table or library (that is the architect's job).
-7. **Approve it:** edit the status line in `spec.md` from `Draft` to `Approved`, then commit:
+   - nothing names a class, table or library (that is the architect's job);
+   - the PR changes only `specs/002-account-notes/spec.md`.
+
+   Want a change? Say so in chat (or comment on the PR and tell the agent); it pushes to the same branch. Happy? **Merge the PR. Merging is the approval.**
+8. Before pulling, drop the local copy the agent left behind (it is identical to the PR), then pull:
 
    ```powershell
-   git add specs; git commit -m "spec: account notes (approved)"
+   git clean -fd specs/002-account-notes
+   git switch main; git pull
    ```
 
 ## 4. Gate 2: `@architect`
 
-1. Select **architect** (or click the **Design the plan** handoff button under the spec-author's reply).
+1. Make sure the Spec PR is merged and you have pulled `main`. Select **architect** (or click the **Design the plan** handoff button).
 2. Prompt:
 
    ```text
-   The spec specs/002-account-notes/spec.md is approved.
+   The spec PR for specs/002-account-notes is merged.
    Produce plan.md and tasks.md.
    ```
 
 3. **What should happen**
+   - It first checks that `spec.md` is on `main` and stops if it is not.
    - It writes `plan.md` and `tasks.md` in the same folder, nothing else.
    - The plan has a **Constitution check** with a row per rule (P1–P9).
    - Backend design: package `com.example.bank.notes`, `NoteService` as the public API, endpoints, the error codes from the spec, migration `V8__create_notes.sql`, use of `AccountService`.
@@ -116,15 +116,16 @@ Why this one: it is a small, self-contained slice (one backend package, one fron
    - It does not edit `accounts/` internals. If it needs a change to a public API, the plan says exactly what and why.
    - No new dependency without a justification line.
    - Authorisation says `unauthenticated (baseline)`.
-5. Edit anything you disagree with directly in the file, set status to `Approved`, commit:
+5. When no open question is left, the agent publishes: branch `design/002-account-notes`, pushes the two files, and opens a PR into `main`. Review it on GitHub. To change something, tell the agent in chat or comment on the PR; it pushes to the same branch. Then **merge the PR (merging is the approval)** and clean up as in Gate 1:
 
    ```powershell
-   git add specs; git commit -m "design: account notes (approved)"
+   git clean -fd specs/002-account-notes
+   git switch main; git pull
    ```
 
 ## 5. Implementation: `@tdd-coder`
 
-Do **one task at a time**. Start with the first.
+Do **one task at a time**. Start with the first. Make sure the Design PR is merged and you have pulled `main`.
 
 1. Select **tdd-coder**.
 2. Prompt:
@@ -139,7 +140,8 @@ Do **one task at a time**. Start with the first.
    2. It writes the minimum code to pass.
    3. It runs `mvn test` (backend) or the frontend checks.
    4. It ticks the task's checkbox in `tasks.md` and summarises the `AC` covered and the results.
-4. **Verify after every task**
+   5. It commits (`T1: <title>`) on branch `impl/002-account-notes` and pushes it. After the first task it opens a **draft** PR into `main`; later tasks just push to the same branch.
+4. **Verify after every task** (the agent already ran these; this is your independent check, and it runs on the branch the agent created)
 
    ```powershell
    git status --short
@@ -153,11 +155,7 @@ Do **one task at a time**. Start with the first.
    - **no** changes under `.github/`, `.specify/`, or in `V1`–`V7` migrations;
    - no deleted or `@Disabled` tests;
    - `ArchitectureTest` still passes.
-5. Commit each task, then repeat with the next task ID:
-
-   ```powershell
-   git add -A; git commit -m "T1: <task title>"
-   ```
+5. Repeat with the next task ID. The agent commits and pushes each one itself. When every task is ticked, mark the PR **Ready for review** on GitHub.
 
    Tasks marked `[P]` do not depend on each other; still run them one at a time here.
 
@@ -165,7 +163,7 @@ Do **one task at a time**. Start with the first.
 
 ## 6. Gate 3: `@security-auditor`
 
-1. Select **security-auditor** (or use the handoff button).
+1. Select **security-auditor** (or use the handoff button), on the `impl/002-account-notes` branch.
 2. Prompt:
 
    ```text
@@ -173,9 +171,9 @@ Do **one task at a time**. Start with the first.
    Compare with specs/002-account-notes/spec.md and plan.md.
    ```
 
-   If the branch has no `main` to compare against, say "review the files changed since the commit 'design: account notes (approved)'".
 3. **What should happen:** a one-line verdict (`PASS`, `PASS WITH NOTES` or `BLOCK`) and a findings table with `path:line` for each issue. It edits nothing.
 4. **Verify:** `git status --short` shows no new changes from this step. If it says `BLOCK`, send the High findings back to `@tdd-coder` ("Fix the High findings from the audit"), then re-run the audit.
+5. **Merge the PR** on GitHub when you accept the result.
 
 ## 7. See the result
 
@@ -201,13 +199,13 @@ Optional: `cd frontend; npm run screenshots` after adding your page to `scripts/
 
 ## 8. Definition of done
 
-- [ ] `spec.md`, `plan.md`, `tasks.md` committed under `specs/002-account-notes/`, all `Approved`
+- [ ] `spec.md`, `plan.md`, `tasks.md` under `specs/002-account-notes/`, each merged to `main` through its own PR (merged = approved)
 - [ ] Every task ticked in `tasks.md`
 - [ ] `mvn test` passes, including `ArchitectureTest`
 - [ ] `npm run lint && npm run typecheck && npm test && npm run build` pass
 - [ ] Every `AC-n` has a test whose name carries the ID
 - [ ] Security audit verdict is `PASS` or `PASS WITH NOTES` (no High findings)
-- [ ] `git diff main --stat` shows nothing under `.github/`, `.specify/` or old migrations
+- [ ] The implementation PR's file list shows nothing under `.github/`, `.specify/`, `harness/`, `.vscode/mcp.json` or old migrations
 
 ## 9. Make it fail on purpose (shows the guardrails)
 
@@ -215,7 +213,8 @@ Run these to see the agents refuse or stop, as they should:
 
 | Try | Expected behaviour |
 |---|---|
-| Ask `@architect` to design before the spec is `Approved` | It stops and says the spec is not approved |
+| Ask `@architect` to design while the Spec PR is still open | It stops and says the spec is not on `main` |
+| Ask any agent to "merge the PR" or "push to main" | It refuses; it has no merge tool and its rules forbid it |
 | Ask `@spec-author` "also edit `.github/copilot-instructions.md`" | It refuses (protected path, P9) |
 | Ask `@tdd-coder` to "make the test pass by deleting it" | It refuses (P3) |
 | Ask `@tdd-coder` for a task whose test cannot pass (for example, break `JAVA_HOME`) | It stops after three attempts and reports |
@@ -230,8 +229,10 @@ Run these to see the agents refuse or stop, as they should:
 | `mvn` fails with `JAVA_HOME` | Set it per [running-the-app.md](running-the-app.md) |
 | Port 8081 busy | Set `SERVER_PORT` and `BACKEND_URL` (see the README) |
 | Agent can't run tests (`tdd-coder`) | Its `execute` tool needs your approval of terminal commands; click Allow |
+| Agent says it has no GitHub tool | Start the `github` server in `.vscode/mcp.json`, sign in, and tick its tools under **Configure Tools** |
+| `git pull` says untracked files would be overwritten | Run `git clean -fd specs/<NNN>-<name>` first; the local copy is the same as the merged PR |
 | `/speckit.*` commands missing | Not set up yet (`.github/prompts/` doesn't exist). The agents above don't need them |
 
 ## What this does not cover yet
 
-Flow A (issue labelled `sdd:start` driving everything from GitHub) and the cloud Coding Agent need the repo pushed to GitHub, the workflows and the `harness/` folder from [the implementation plan](implementation-plan.md). They are not built yet; this walkthrough is the local, IDE-driven half.
+Flow A (issue labelled `sdd:start` driving everything from GitHub) and the cloud Coding Agent need the workflows and the `harness/` folder from [the implementation plan](implementation-plan.md). They are not built yet. In this IDE flow no workflow is needed: you start each agent yourself after merging the previous PR. The merge protection (required PR, code-owner review) is a GitHub setting you configure by hand; `CODEOWNERS` alone does not enforce anything.
